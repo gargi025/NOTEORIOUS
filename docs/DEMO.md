@@ -2,8 +2,10 @@
 
 ## Day before
 
-1. `python scripts/check_setup.py path/to/your_page.jpg`: every line should be OK
-   (Ollama may be SKIP if you demo without it).
+1. `python scripts/check_setup.py path/to/your_page.jpg`: every line should be OK.
+   With Groq: `export NOTEORIOUS_LLM_PROVIDER=groq GROQ_API_KEY=...` first.
+   Free tiers allow ~30 requests/min, so process demo pages once beforehand
+   and keep the result open, rather than waiting during the talk.
 2. `python scripts/seed_demo.py --reset`: fills the library with three demo notes.
 3. Photograph 2–3 pages of real notes with good light, flat paper and dark ink.
    Include one deliberate mistake (e.g. "Earth revolves around the Moon").
@@ -25,6 +27,6 @@
 
 ## Fallback if something breaks live
 
-- Ollama down → the app keeps working with rule-based stages (the sidebar says so).
+- LLM down / rate-limited / no internet → the app keeps working with rule-based stages (the sidebar says so).
 - OCR too slow or wrong → Process → "Typed text" runs the same pipeline from typed lines.
 - Have `eval/results/<run>/report.md` and `reliability.png` open as backup slides.

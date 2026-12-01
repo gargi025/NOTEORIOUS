@@ -67,7 +67,20 @@ def current_llm():
     if not st.session_state.get("use_llm", True):
         return None
     from app.llm import get_llm
-    return get_llm(st.session_state.get("llm_model", settings.llm_model))
+    return get_llm(
+        st.session_state.get("llm_model") or None,
+        provider=st.session_state.get("llm_provider", settings.llm_provider),
+        api_key=st.session_state.get("llm_api_key") or None,
+    )
+
+
+@st.cache_data(ttl=60, show_spinner=False)
+def _available_models(provider, api_key):
+    from app.llm import make_client
+    try:
+        return make_client(provider, api_key=api_key or None).list_models()
+    except Exception:
+        return []
 
 
 def build_pipeline(with_vision: bool):
@@ -98,33 +111,51 @@ class _NoVision:
 # ---------------------------------------------------------------------------
 
 def sidebar():
-    from app.llm import OllamaLLM, get_llm
+    import os
+
+    from app.llm import PROVIDERS, get_llm
 
     st.sidebar.header("⚙️ Settings")
-
-    st.sidebar.toggle("Use local LLM (Ollama)", value=settings.use_llm, key="use_llm")
+    st.sidebar.toggle("Use LLM", value=settings.use_llm, key="use_llm")
 
     if st.session_state.use_llm:
-        try:
-            models = OllamaLLM().list_models()
-        except Exception:
-            models = []
+        names = list(PROVIDERS)
+        default_provider = settings.llm_provider if settings.llm_provider in names else "ollama"
+        provider = st.sidebar.selectbox(
+            "LLM provider", names, index=names.index(default_provider),
+            format_func=lambda n: PROVIDERS[n]["label"], key="llm_provider",
+        )
+        preset = PROVIDERS[provider]
 
+        if provider != "ollama":
+            env_key = settings.llm_api_key or (os.getenv(preset["key_env"], "") if preset["key_env"] else "")
+            st.sidebar.text_input("API key", value=env_key, type="password", key="llm_api_key",
+                                  help="Stays on this computer; sent only to the provider.")
+            if preset.get("signup"):
+                st.sidebar.caption(f"Free key: {preset['signup']}")
+            st.sidebar.caption("⚠️ Note text is sent to this provider.")
+
+        models = _available_models(provider, st.session_state.get("llm_api_key", ""))
         if models:
-            default = settings.llm_model if settings.llm_model in models else models[0]
-            st.sidebar.selectbox("Model", models, index=models.index(default), key="llm_model")
-            llm = get_llm(st.session_state.llm_model)
-            if llm:
-                st.sidebar.success(f"Connected: {llm.model}")
-        else:
+            wanted = settings.llm_model or preset["model"]
+            index = models.index(wanted) if wanted in models else None
+            st.sidebar.selectbox("Model", models, index=index, key="llm_model",
+                                 placeholder="Provider default")
+        llm = current_llm()
+        if llm:
+            st.sidebar.success(f"Connected: {llm.name}")
+        elif provider == "ollama":
             st.sidebar.warning(
-                f"Ollama not reachable at {settings.ollama_url}. "
-                "Running with rule-based fallbacks.\n\n"
-                f"Start it with `ollama serve` and `ollama pull {settings.llm_model}`."
+                f"Ollama not reachable at {settings.ollama_url} (or model not pulled). "
+                "Running with rule-based fallbacks."
             )
+        else:
+            st.sidebar.warning("Not connected: check the API key. Running with rule-based fallbacks.")
 
         if st.sidebar.button("Reconnect"):
-            get_llm(st.session_state.get("llm_model"), refresh=True)
+            _available_models.clear()
+            get_llm(st.session_state.get("llm_model") or None, refresh=True,
+                    provider=provider, api_key=st.session_state.get("llm_api_key") or None)
             st.rerun()
 
         st.sidebar.toggle("LLM OCR correction", value=settings.llm_ocr_correction,

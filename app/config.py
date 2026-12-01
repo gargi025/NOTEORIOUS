@@ -23,16 +23,31 @@ def _env_float(name: str, default: float) -> float:
 
 @dataclass
 class Settings:
-    # ---------------- LLM (Ollama) ----------------
+    # ---------------- LLM ----------------
+    # "ollama" (local) or a cloud API with an OpenAI-compatible endpoint:
+    # "groq", "gemini", "openai", "openrouter", or "custom" (set base URL).
+    llm_provider: str = field(
+        default_factory=lambda: os.getenv("NOTEORIOUS_LLM_PROVIDER", "ollama").lower()
+    )
+    llm_api_key: str = field(
+        default_factory=lambda: os.getenv("NOTEORIOUS_LLM_API_KEY", "")
+    )
+    llm_base_url: str = field(
+        default_factory=lambda: os.getenv("NOTEORIOUS_LLM_BASE_URL", "")
+    )
+    # Client-side cap on requests per minute (free tiers are ~30). 0 = none.
+    llm_rpm: float = field(
+        default_factory=lambda: _env_float("NOTEORIOUS_LLM_RPM", 0.0)
+    )
+
     ollama_url: str = field(
         default_factory=lambda: os.getenv(
             "NOTEORIOUS_OLLAMA_URL", "http://localhost:11434"
         )
     )
+    # Empty = the provider's default (see app/llm.py PROVIDERS).
     llm_model: str = field(
-        default_factory=lambda: os.getenv(
-            "NOTEORIOUS_LLM_MODEL", "llama3.1:8b"
-        )
+        default_factory=lambda: os.getenv("NOTEORIOUS_LLM_MODEL", "")
     )
     llm_timeout: float = field(
         default_factory=lambda: _env_float("NOTEORIOUS_LLM_TIMEOUT", 120.0)

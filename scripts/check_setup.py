@@ -129,21 +129,30 @@ def _():
     return f"context similarity {s:.2f}"
 
 
-@stage("Ollama LLM")
+@stage("LLM")
 def _():
     from app.config import settings
-    from app.llm import OllamaLLM
-    client = OllamaLLM()
+    from app.llm import PROVIDERS, LLMError, make_client
+
+    provider = settings.llm_provider
+    try:
+        client = make_client(provider)
+    except ValueError as exc:
+        raise SkipStage(str(exc))
     try:
         models = client.list_models()
+    except LLMError as exc:
+        key_env = PROVIDERS.get(provider, {}).get("key_env") or "NOTEORIOUS_LLM_API_KEY"
+        raise SkipStage(f"{provider}: {exc}. Set {key_env} (or NOTEORIOUS_LLM_API_KEY); app will use rules")
     except Exception as exc:
-        raise SkipStage(f"server not reachable at {settings.ollama_url} ({exc}); app will use rules")
+        where = settings.ollama_url if provider == "ollama" else client.base_url
+        raise SkipStage(f"{provider} not reachable at {where} ({exc}); app will use rules")
     if not client.is_available():
-        raise SkipStage(f"model '{settings.llm_model}' not pulled; have {models}. "
-                        f"Run: ollama pull {settings.llm_model}")
+        hint = f"Run: ollama pull {client.model}" if provider == "ollama" else "set NOTEORIOUS_LLM_MODEL"
+        raise SkipStage(f"model '{client.model}' not available ({len(models)} models listed). {hint}")
     data = client.generate_json('Return JSON {"ok": true}')
     state["llm"] = client
-    return f"{settings.llm_model} answered {data}"
+    return f"{client.name} answered {data}"
 
 
 @stage("LLM fact check")

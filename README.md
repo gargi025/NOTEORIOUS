@@ -16,8 +16,10 @@ pages (photos / PDF)
                                             └─► Q&A over your notes with [n] citations
 ```
 
-Every LLM stage has a rule-based fallback, so the app works (with lower
-quality) when Ollama is not running.
+The LLM can be a local Ollama model or a cloud API with an OpenAI-compatible
+endpoint (Groq, Gemini, OpenRouter, OpenAI); provider, key and model can
+also be chosen in the app's sidebar. Every LLM stage has a rule-based
+fallback, so the app works (with lower quality) without any LLM.
 
 ## Features
 
@@ -43,9 +45,11 @@ quality) when Ollama is not running.
 python -m venv .venv && source .venv/bin/activate     # Python 3.11–3.13
 pip install -r requirements.txt
 
-# Local LLM (recommended)
-# install Ollama from https://ollama.com, then
-ollama pull llama3.1:8b
+# LLM: EITHER a free cloud API (no disk space needed) ...
+export NOTEORIOUS_LLM_PROVIDER=groq
+export GROQ_API_KEY=gsk_...            # free key: https://console.groq.com/keys
+# ... OR a local model (~5 GB disk, nothing leaves your machine)
+#   install Ollama from https://ollama.com, then: ollama pull llama3.1:8b
 
 # Check every component on this machine (optionally on one of your pages)
 python scripts/check_setup.py path/to/page.jpg
@@ -83,7 +87,11 @@ Environment variables (`app/config.py`):
 | Variable | Default | Purpose |
 |---|---|---|
 | `NOTEORIOUS_USE_LLM` | `true` | Master switch for LLM stages |
-| `NOTEORIOUS_LLM_MODEL` | `llama3.1:8b` | Any pulled Ollama model |
+| `NOTEORIOUS_LLM_PROVIDER` | `ollama` | `ollama`, `groq`, `gemini`, `openrouter`, `openai` or `custom` |
+| `GROQ_API_KEY` / `GEMINI_API_KEY` / `OPENROUTER_API_KEY` / `OPENAI_API_KEY` | – | Key for the chosen cloud provider (or use `NOTEORIOUS_LLM_API_KEY`) |
+| `NOTEORIOUS_LLM_MODEL` | provider default | e.g. `llama3.1:8b` (Ollama), `llama-3.3-70b-versatile` (Groq) |
+| `NOTEORIOUS_LLM_BASE_URL` | – | Endpoint for `custom` providers |
+| `NOTEORIOUS_LLM_RPM` | provider default | Client-side requests/minute cap (free tiers ~30) |
 | `NOTEORIOUS_OLLAMA_URL` | `http://localhost:11434` | Ollama server |
 | `NOTEORIOUS_LLM_CORRECTION` / `_EXTRACTION` / `_FACT_CHECK` | `true` | Toggle each LLM stage |
 | `NOTEORIOUS_MAX_CORRECTION` | `0.35` | Max fraction of characters an OCR correction may change |
@@ -123,5 +131,6 @@ models are in `scripts/` (`check_setup.py`, `manual/run_*.py`).
 
 - Default reliability weights are heuristics until you tune them on annotated data with `scripts/evaluate.py`.
 - LLM fact checking reflects the model's knowledge; it is a review aid, not ground truth.
+- With a cloud provider, note text is sent to that provider; free tiers are rate-limited, so a long page takes longer (requests are spaced out and retried automatically).
 - Diagrams, equations and tables are not interpreted; layout handling is rule-based.
 - One local user; no accounts or sync.
