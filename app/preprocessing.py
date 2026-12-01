@@ -52,7 +52,7 @@ def remove_horizontal_lines(image: Image.Image) -> Image.Image:
         cv2.INPAINT_TELEA,
     )
 
-    return Image.fromarray(cleaned)
+    return Image.fromarray(cleaned).convert("RGB")
 
 
 def preprocess_image(image: Image.Image) -> Image.Image:
@@ -110,7 +110,8 @@ def preprocess_image(image: Image.Image) -> Image.Image:
         0,
     )
 
-    return Image.fromarray(denoised)
+    # RGB so the result can go straight to TrOCR / PaddleOCR.
+    return Image.fromarray(denoised).convert("RGB")
 
 def detect_text_lines(image: Image.Image):
     """
@@ -371,3 +372,14 @@ def preprocess_for_ocr(image_file):
         processed_image,
         text_lines,
     )
+
+
+def prepare_page(image: Image.Image, remove_ruling: bool = True) -> Image.Image:
+    """
+    Page-level preprocessing used by the pipeline when
+    settings.preprocess is on: ruling removal, contrast, denoise, resize.
+    """
+
+    if remove_ruling:
+        image = remove_horizontal_lines(image)
+    return preprocess_image(image)

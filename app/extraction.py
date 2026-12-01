@@ -1,0 +1,167 @@
+"""
+Relation extraction: sentence -> (subject, relation, object) triples.
+
+`RuleBasedExtractor` is the single source of truth for the regex patterns
+(previously duplicated in knowledge.py and kg_consistency.py).
+`LLMExtractor` asks the local LLM for triples and falls back to the rules
+when the model is unavailable or returns nothing usable.
+"""
+
+from __future__ import annotations
+
+import re
+from dataclasses import dataclass
+from typing import Optional
+
+from app.llm import LLMError
+
+
+@dataclass(frozen=True)
+class Triple:
+    subject: str
+    relation: str
+    object: str
+    source: str = "rule"  # "rule" or "llm"
+
+    def key(self) -> tuple[str, str, str]:
+        return (
+            self.subject.lower(),
+            self.relation.lower(),
+            self.object.lower(),
+        )
+
+
+def clean_entity(text: str) -> str:
+    text = text.strip()
+    text = re.sub(r"^[^\w]+|[^\w]+$", "", text)
+    text = re.sub(r"^(the|a|an)\s+", "", text, flags=re.IGNORECASE)
+    text = re.sub(r"\s+", " ", text)
+    return text.strip()
+
+
+def clean_relation(text: str) -> str:
+    text = re.sub(r"\s+", " ", text.strip().lower())
+    return text.strip(" .,:;")
+
+
+# Order matters: most specific first, generic "X is Y" last.
+_PATTERNS: list[tuple[re.Pattern, callable]] = [
+    # X is the [property] from Y   (Earth is the third planet from the Sun)
+    (
+        re.compile(
+            r"^(.*?)\s+is\s+the\s+(.*?)\s+from\s+(?:the\s+)?(.+?)\.?$",
+            re.IGNORECASE,
+        ),
+        lambda m: (m.group(1), m.group(2) + " from", m.group(3)),
+    ),
+    # X revolves around Y / X orbits Y
+    (
+        re.compile(
+            r"^(.*?)\s+(revolves around|orbits)\s+(.+?)\.?$",
+            re.IGNORECASE,
+        ),
+        lambda m: (m.group(1), m.group(2), m.group(3)),
+    ),
+    # X has Y
+    (
+        re.compile(r"^(.*?)\s+(?:has|have)\s+(.+?)\.?$", re.IGNORECASE),
+        lambda m: (m.group(1), "has", m.group(2)),
+    ),
+    # X is Y / X are Y
+    (
+        re.compile(r"^(.*?)\s+(?:is|are)\s+(.+?)\.?$", re.IGNORECASE),
+        lambda m: (m.group(1), "is", m.group(2)),
+    ),
+]
+
+
+class RuleBasedExtractor:
+
+    name = "rules"
+
+    def extract(self, sentence: str) -> list[Triple]:
+        sentence = sentence.strip()
+
+        for pattern, build in _PATTERNS:
+            match = pattern.match(sentence)
+            if not match:
+                continue
+
+            subject, relation, obj = build(match)
+            subject, obj = clean_entity(subject), clean_entity(obj)
+
+            if subject and obj:
+                return [Triple(subject, clean_relation(relation), obj, "rule")]
+            return []
+
+        return []
+
+
+_LLM_SYSTEM = (
+    "You extract knowledge-graph triples from short sentences taken from a "
+    "student's handwritten notes. Only use information stated in the "
+    "sentence. Never add outside knowledge."
+)
+
+_LLM_PROMPT = """Extract every factual (subject, relation, object) triple from the sentence.
+
+Rules:
+- subject and object are short noun phrases copied from the sentence (drop leading "the", "a", "an").
+- relation is a short lowercase verb phrase, e.g. "is", "has", "orbits", "third planet from", "produces", "is part of".
+- If the sentence states no fact, return an empty list.
+
+Return JSON: {{"triples": [{{"subject": "...", "relation": "...", "object": "..."}}]}}
+
+Sentence: {sentence}"""
+
+
+class LLMExtractor:
+
+    def __init__(self, llm, fallback: Optional[RuleBasedExtractor] = None):
+        self.llm = llm
+        self.fallback = fallback or RuleBasedExtractor()
+        self.name = f"llm ({llm.name})"
+
+    def extract(self, sentence: str) -> list[Triple]:
+        try:
+            data = self.llm.generate_json(
+                _LLM_PROMPT.format(sentence=sentence.strip()),
+                system=_LLM_SYSTEM,
+            )
+        except LLMError:
+            return self.fallback.extract(sentence)
+
+        items = data.get("triples", []) if isinstance(data, dict) else data
+        triples: list[Triple] = []
+        seen = set()
+
+        for item in items or []:
+            if not isinstance(item, dict):
+                continue
+            subject = clean_entity(str(item.get("subject", "")))
+            relation = clean_relation(str(item.get("relation", "")))
+            obj = clean_entity(str(item.get("object", "")))
+
+            if not (subject and relation and obj):
+                continue
+
+            # Grounding guard: entities must actually appear in the sentence,
+            # otherwise the model invented them.
+            lowered = sentence.lower()
+            if subject.lower() not in lowered or obj.lower() not in lowered:
+                continue
+
+            triple = Triple(subject, relation, obj, "llm")
+            if triple.key() not in seen:
+                seen.add(triple.key())
+                triples.append(triple)
+
+        return triples or self.fallback.extract(sentence)
+
+
+def get_extractor(llm=None):
+    from app.config import settings
+
+    if llm is not None and settings.llm_relation_extraction:
+        return LLMExtractor(llm)
+    return RuleBasedExtractor()

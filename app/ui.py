@@ -1,215 +1,509 @@
-import streamlit as st
-from PIL import Image
+"""
+NOTEORIOUS Streamlit app.
 
-from app.graph_visualizer import draw_knowledge_graph
-from app.pipeline import HandwritingPipeline
+Tabs:
+    Process  - upload a page, review every sentence, save to the library
+    Graph    - knowledge graph of the current page or saved notes
+    Study    - summary, flashcards and quiz from accepted sentences
+    Ask      - questions answered from your notes, with citations
+    Library  - saved notes and their review status
+"""
 
+import os
+import sys
+from datetime import datetime
+from pathlib import Path
 
-st.set_page_config(
-    page_title="NOTEORIOUS",
-    layout="wide"
-)
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
+import streamlit as st  # noqa: E402
 
-st.title("NOTEORIOUS")
+from app.config import settings  # noqa: E402
+from app.extraction import Triple  # noqa: E402
+from app.graph_visualizer import draw_knowledge_graph  # noqa: E402
+from app.knowledge import KnowledgeGraphBuilder  # noqa: E402
 
-st.markdown(
-    """
-    ### Turning handwritten notes into verified knowledge
+st.set_page_config(page_title="NOTEORIOUS", page_icon="📝", layout="wide")
 
-    Upload a handwritten note and NOTEORIOUS will:
-
-    1. Detect handwritten text lines
-    2. Recognize the handwriting
-    3. Estimate OCR confidence
-    4. Check semantic consistency
-    5. Check knowledge-graph consistency
-    6. Calculate an overall reliability score
-    7. Decide whether the result should be accepted or reviewed
-    """
-)
-
-
-uploaded_file = st.file_uploader(
-    "Upload a handwritten note",
-    type=["png", "jpg", "jpeg"]
-)
+ACTION_STYLE = {
+    "ACCEPT": ("success", "✓ ACCEPT · high reliability"),
+    "VERIFY": ("warning", "⚠ VERIFY · check this statement"),
+    "ASK": ("error", "✕ ASK · please confirm what you wrote"),
+}
+VERDICT_ICON = {"SUPPORTED": "✓", "UNVERIFIABLE": "?", "CONTRADICTED": "✕"}
+STATUS_LABELS = {"accepted": "Accept", "pending": "Review later", "rejected": "Reject"}
 
 
-if uploaded_file:
+# ---------------------------------------------------------------------------
+# Cached heavy resources (loaded once per server process)
+# ---------------------------------------------------------------------------
 
-    image = Image.open(
-        uploaded_file
-    ).convert("RGB")
+@st.cache_resource(show_spinner="Loading text detector (PaddleOCR)...")
+def load_detector():
+    from app.line_detector import TextLineDetector
+    return TextLineDetector()
 
-    st.subheader("Uploaded Note")
 
-    st.image(
-        image,
-        use_container_width=True
+@st.cache_resource(show_spinner="Loading handwriting model (TrOCR)...")
+def load_recognizer():
+    from app.ocr import get_recognizer
+    return get_recognizer()
+
+
+@st.cache_resource(show_spinner="Loading sentence embeddings...")
+def load_embedder():
+    from app.semantic_consistency import get_embedder
+    return get_embedder()
+
+
+@st.cache_resource
+def load_store():
+    from app.store import NoteStore
+    return NoteStore(settings.db_path, load_embedder())
+
+
+def current_llm():
+    if not st.session_state.get("use_llm", True):
+        return None
+    from app.llm import get_llm
+    return get_llm(st.session_state.get("llm_model", settings.llm_model))
+
+
+def build_pipeline(with_vision: bool):
+    from app.pipeline import HandwritingPipeline
+
+    settings.llm_ocr_correction = st.session_state.get("llm_correction", True)
+    return HandwritingPipeline(
+        detector=load_detector() if with_vision else _NoVision(),
+        recognizer=load_recognizer() if with_vision else _NoVision(),
+        embedder=load_embedder(),
+        llm=current_llm(),
+        preprocess=st.session_state.get("preprocess", False),
     )
 
-    if st.button(
-        "Process Note",
-        type="primary"
-    ):
 
-        image_path = "data/samples/current_upload.png"
+class _NoVision:
+    """Placeholder so typed-text analysis doesn't load the OCR models."""
 
-        image.save(image_path)
+    def detect(self, *_):
+        return []
 
-        with st.spinner(
-            "Analyzing handwritten note..."
-        ):
+    def recognize(self, *_):
+        raise RuntimeError("OCR not loaded")
 
-            pipeline = HandwritingPipeline()
 
-            output = pipeline.process(
-                image_path
+# ---------------------------------------------------------------------------
+# Sidebar
+# ---------------------------------------------------------------------------
+
+def sidebar():
+    from app.llm import OllamaLLM, get_llm
+
+    st.sidebar.header("⚙️ Settings")
+
+    st.sidebar.toggle("Use local LLM (Ollama)", value=settings.use_llm, key="use_llm")
+
+    if st.session_state.use_llm:
+        try:
+            models = OllamaLLM().list_models()
+        except Exception:
+            models = []
+
+        if models:
+            default = settings.llm_model if settings.llm_model in models else models[0]
+            st.sidebar.selectbox("Model", models, index=models.index(default), key="llm_model")
+            llm = get_llm(st.session_state.llm_model)
+            if llm:
+                st.sidebar.success(f"Connected: {llm.model}")
+        else:
+            st.sidebar.warning(
+                f"Ollama not reachable at {settings.ollama_url}. "
+                "Running with rule-based fallbacks.\n\n"
+                f"Start it with `ollama serve` and `ollama pull {settings.llm_model}`."
             )
 
-            results = output["lines"]
-            graph = output["graph"]
+        if st.sidebar.button("Reconnect"):
+            get_llm(st.session_state.get("llm_model"), refresh=True)
+            st.rerun()
 
-        st.success(
-            f"Detected {len(results)} text lines."
+        st.sidebar.toggle("LLM OCR correction", value=settings.llm_ocr_correction,
+                          key="llm_correction")
+
+    st.sidebar.toggle("Preprocess page (ruling removal, contrast)",
+                      value=settings.preprocess, key="preprocess")
+
+    llm = current_llm()
+    st.sidebar.caption(
+        f"Relations: {'LLM' if llm else 'regex rules'} · "
+        f"Fact check: {'LLM' if llm else 'Solar System rules'}"
+    )
+
+
+# ---------------------------------------------------------------------------
+# Process tab
+# ---------------------------------------------------------------------------
+
+def render_sentence(i, line, physical):
+    st.divider()
+    left, right = st.columns([3, 2])
+
+    with left:
+        st.markdown(f"**Sentence {line['line_number']}**")
+        st.text_input("Text", value=line["text"], key=f"edit_{i}",
+                      label_visibility="collapsed")
+        if line["corrected"]:
+            st.caption(f"✏️ LLM-corrected from OCR: “{line['raw_text']}”")
+
+        verdict = line["domain_verdict"]
+        st.markdown(
+            f"Fact check ({line['domain_checker']}): "
+            f"**{VERDICT_ICON[verdict]} {verdict.title()}**"
+            + (f" — {line['domain_explanation']}" if line["domain_explanation"] else "")
+        )
+        if line.get("domain_correction"):
+            st.info(f"Suggested: {line['domain_correction']}")
+
+        for c in line["kg_conflicts"]:
+            st.error(
+                f"Conflicts with sentence {(c.get('existing_sentence') or 0) + 1}: "
+                f"`{c['existing_source']}` —[{c['relation']}]→ `{c['existing_target']}`"
+            )
+        if line["kg_novel"]:
+            st.caption("ℹ️ Introduces concepts not mentioned elsewhere on this page.")
+
+        if line["triples"]:
+            st.caption("Extracted: " + "; ".join(
+                f"{t['subject']} —[{t['relation']}]→ {t['object']}" for t in line["triples"]
+            ))
+
+        crops = [physical[j]["crop"] for j in line["source_lines"] if physical[j]["crop"] is not None]
+        if crops:
+            with st.expander("Source handwriting"):
+                for crop in crops:
+                    st.image(crop)
+
+    with right:
+        m1, m2 = st.columns(2)
+        m1.metric("OCR confidence", f"{line['confidence']:.0%}")
+        m2.metric("Context fit", f"{line['semantic_score']:.0%}")
+        m3, m4 = st.columns(2)
+        m3.metric("Graph consistency", f"{line['kg_score']:.0%}")
+        m4.metric("Reliability", f"{line['reliability_score']:.0%}")
+
+        kind, label = ACTION_STYLE[line["action"]]
+        getattr(st, kind)(label)
+
+        default = "accepted" if line["action"] == "ACCEPT" else "pending"
+        st.radio(
+            "Your review", list(STATUS_LABELS), index=list(STATUS_LABELS).index(default),
+            format_func=STATUS_LABELS.get, key=f"status_{i}", horizontal=True,
         )
 
-        # ==================================================
-        # RECOGNIZED KNOWLEDGE
-        # ==================================================
 
-        st.subheader("Recognized Knowledge")
+def save_result(result, title, image_path):
+    pipeline = build_pipeline(with_vision=False)
+    sentences = []
+    for i, line in enumerate(result["lines"]):
+        text = st.session_state.get(f"edit_{i}", line["text"]).strip()
+        if not text:
+            continue
+        triples = line["triples"]
+        if text != line["text"]:
+            triples = [t.__dict__ for t in pipeline.extractor.extract(text)]
+        sentences.append({
+            "text": text,
+            "raw_text": line["raw_text"],
+            "status": st.session_state.get(f"status_{i}", "pending"),
+            "action": line["action"],
+            "reliability_score": line["reliability_score"],
+            "triples": triples,
+        })
+    return load_store().add_note(title, sentences, image_path=image_path, llm=result["llm"])
 
-        for result in results:
 
-            st.divider()
+def process_tab():
+    st.markdown("Upload a photo of handwritten notes, or paste typed text to try the rest of the pipeline.")
 
-            col1, col2 = st.columns(
-                [2, 1]
-            )
+    source = st.radio("Input", ["Image", "Typed text"], horizontal=True,
+                      label_visibility="collapsed")
 
-            # ----------------------------------------------
-            # Recognized text
-            # ----------------------------------------------
+    if source == "Image":
+        uploaded = st.file_uploader("Handwritten note", type=["png", "jpg", "jpeg"])
+        if uploaded:
+            from app.preprocessing import load_image
+            image = load_image(uploaded)
+            st.image(image, caption="Uploaded note", width=600)
 
-            with col1:
+            if st.button("Process note", type="primary"):
+                os.makedirs(settings.upload_dir, exist_ok=True)
+                stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
+                path = os.path.join(settings.upload_dir, f"{stamp}-{uploaded.name}")
+                image.save(path)
+                with st.spinner("Reading handwriting and checking facts..."):
+                    result = build_pipeline(with_vision=True).process(image)
+                _set_result(result, path, Path(uploaded.name).stem)
+    else:
+        text = st.text_area("Notes (one line per row)", height=160,
+                            placeholder="The Sun is a star.\nEarth revolves around the Sun.")
+        if st.button("Analyse text", type="primary") and text.strip():
+            with st.spinner("Analysing..."):
+                result = build_pipeline(with_vision=False).analyse_text(text)
+            _set_result(result, None, "Typed notes")
 
-                st.markdown(
-                    f"### Line {result['line_number']}"
+    result = st.session_state.get("result")
+    if not result:
+        return
+
+    lines = result["lines"]
+    if not lines:
+        st.warning("No text was recognised on this page.")
+        return
+
+    counts = {a: sum(l["action"] == a for l in lines) for a in ACTION_STYLE}
+    st.success(
+        f"{len(lines)} sentences from {len(result['physical_lines'])} detected lines — "
+        f"{counts['ACCEPT']} accept · {counts['VERIFY']} verify · {counts['ASK']} ask"
+        + (f" · LLM: {result['llm']}" if result["llm"] else " · rules only")
+    )
+
+    for i, line in enumerate(lines):
+        render_sentence(i, line, result["physical_lines"])
+
+    st.divider()
+    with st.form("save"):
+        title = st.text_input("Save to library as", value=st.session_state.get("result_title", "Note"))
+        if st.form_submit_button("💾 Save reviewed note", type="primary"):
+            note_id = save_result(result, title, st.session_state.get("result_image"))
+            st.success(f"Saved as note #{note_id}. Accepted sentences are now used in Study and Ask.")
+
+
+def _set_result(result, image_path, title):
+    for key in list(st.session_state):
+        if key.startswith(("edit_", "status_")):
+            del st.session_state[key]
+    st.session_state.result = result
+    st.session_state.result_image = image_path
+    st.session_state.result_title = title
+
+
+# ---------------------------------------------------------------------------
+# Graph tab
+# ---------------------------------------------------------------------------
+
+def graph_from_sentences(sentences):
+    triples = [
+        [Triple(t["subject"], t["relation"], t["object"]) for t in (s.get("triples") or [])]
+        for s in sentences
+    ]
+    return KnowledgeGraphBuilder().build_from_triples(triples)
+
+
+def graph_tab():
+    options = ["Current page"] + [f"#{n['id']} {n['title']}" for n in load_store().list_notes()]
+    choice = st.selectbox("Show graph for", options)
+
+    if choice == "Current page":
+        result = st.session_state.get("result")
+        graph = result["graph"] if result else None
+        flagged = [
+            t["subject"] for l in (result["lines"] if result else [])
+            if l["action"] != "ACCEPT" for t in l["triples"]
+        ]
+    else:
+        note_id = int(choice.split()[0][1:])
+        graph = graph_from_sentences(load_store().get_sentences([note_id]))
+        flagged = []
+
+    if graph is None or graph.number_of_nodes() == 0:
+        st.info("No relationships extracted yet.")
+        return
+
+    st.caption(f"{graph.number_of_nodes()} concepts · {graph.number_of_edges()} relationships"
+               + (" · orange = from sentences that need review" if flagged else ""))
+    st.pyplot(draw_knowledge_graph(graph, highlight_nodes=flagged))
+
+
+# ---------------------------------------------------------------------------
+# Study tab
+# ---------------------------------------------------------------------------
+
+def pick_notes(key):
+    notes = load_store().list_notes()
+    if not notes:
+        st.info("Save a reviewed note first (Process tab).")
+        return None
+    labels = {f"#{n['id']} {n['title']} ({n['n_accepted'] or 0} accepted)": n["id"] for n in notes}
+    chosen = st.multiselect("Notes", list(labels), default=list(labels), key=key)
+    return [labels[c] for c in chosen]
+
+
+def show_sources(sentences, refs):
+    if not refs:
+        return
+    with st.expander("Sources"):
+        for r in refs:
+            s = sentences[r - 1]
+            st.markdown(f"**[{r}]** {s['text']}  \n<small>{s['note_title']}</small>",
+                        unsafe_allow_html=True)
+
+
+def study_tab():
+    from app.quiz import grade, make_quiz
+    from app.study import make_flashcards, summarize
+
+    note_ids = pick_notes("study_notes")
+    if note_ids is None:
+        return
+    sentences = load_store().get_sentences(note_ids)
+    if not sentences:
+        st.warning("These notes have no accepted sentences yet. Review them in the Library tab.")
+        return
+
+    st.caption(f"Using {len(sentences)} accepted sentences.")
+    llm = current_llm()
+    summary_col, cards_col, quiz_col = st.tabs(["Summary", "Flashcards", "Quiz"])
+
+    with summary_col:
+        if st.button("Generate summary"):
+            with st.spinner("Summarising..."):
+                st.session_state.summary = summarize(sentences, llm)
+        out = st.session_state.get("summary")
+        if out:
+            st.markdown(out["text"])
+            st.caption(f"Mode: {out['mode']}")
+            show_sources(sentences, out["cited"])
+
+    with cards_col:
+        n = st.slider("Number of cards", 3, 20, 8)
+        if st.button("Generate flashcards"):
+            with st.spinner("Making flashcards..."):
+                st.session_state.cards = make_flashcards(sentences, llm, n)
+        out = st.session_state.get("cards")
+        if out:
+            st.caption(f"{len(out['cards'])} cards · mode: {out['mode']}")
+            for i, card in enumerate(out["cards"], 1):
+                with st.expander(f"{i}. {card['front']}"):
+                    st.markdown(f"**{card['back']}**")
+                    st.caption("From: " + "; ".join(sentences[r - 1]["text"] for r in card["sources"]))
+
+    with quiz_col:
+        n = st.slider("Number of questions", 3, 15, 5)
+        if st.button("New quiz"):
+            with st.spinner("Writing questions..."):
+                st.session_state.quiz = make_quiz(sentences, llm, n)
+                st.session_state.quiz_graded = None
+        quiz = st.session_state.get("quiz")
+        if quiz:
+            if not quiz["questions"]:
+                st.info("Not enough facts in these notes to build a quiz yet.")
+                return
+            with st.form("quiz_form"):
+                answers = []
+                for i, q in enumerate(quiz["questions"]):
+                    choice = st.radio(f"**{i + 1}. {q['question']}**", q["options"],
+                                      index=None, key=f"q_{i}")
+                    answers.append(q["options"].index(choice) if choice else None)
+                submitted = st.form_submit_button("Submit")
+            if submitted:
+                st.session_state.quiz_graded = grade(quiz["questions"], answers)
+            graded = st.session_state.get("quiz_graded")
+            if graded:
+                st.metric("Score", f"{graded['correct']} / {graded['total']}")
+                for i, (q, ok) in enumerate(zip(quiz["questions"], graded["per_question"])):
+                    if not ok:
+                        st.error(f"Q{i + 1}: correct answer is **{q['options'][q['answer_index']]}** — "
+                                 + (q["explanation"] or sentences[q["sources"][0] - 1]["text"]))
+
+
+# ---------------------------------------------------------------------------
+# Ask tab
+# ---------------------------------------------------------------------------
+
+def ask_tab():
+    from app.rag import answer_question
+
+    note_ids = pick_notes("ask_notes")
+    if note_ids is None:
+        return
+
+    history = st.session_state.setdefault("chat", [])
+    for turn in history:
+        with st.chat_message(turn["role"]):
+            st.markdown(turn["content"])
+            if turn.get("sources"):
+                _render_answer_sources(turn)
+
+    question = st.chat_input("Ask something about your notes")
+    if question:
+        history.append({"role": "user", "content": question})
+        with st.spinner("Searching your notes..."):
+            out = answer_question(question, load_store(), current_llm(), note_ids=note_ids)
+        history.append({"role": "assistant", "content": out["answer"], **out})
+        st.rerun()
+
+
+def _render_answer_sources(turn):
+    if not turn["grounded"]:
+        st.warning("This answer has no valid citation to your notes, so treat it with care.")
+    with st.expander(f"Sources ({turn['mode']})"):
+        for s in turn["sources"]:
+            mark = "**" if s["ref"] in turn["cited"] else ""
+            st.markdown(f"{mark}[{s['ref']}]{mark} {s['text']} "
+                        f"<small>— {s['note_title']} · match {s['score']:.2f}</small>",
+                        unsafe_allow_html=True)
+
+
+# ---------------------------------------------------------------------------
+# Library tab
+# ---------------------------------------------------------------------------
+
+def library_tab():
+    store = load_store()
+    notes = store.list_notes()
+    if not notes:
+        st.info("No saved notes yet.")
+        return
+
+    for note in notes:
+        header = (f"#{note['id']} {note['title']} — {note['n_accepted'] or 0} accepted, "
+                  f"{note['n_pending'] or 0} to review · {note['created_at'][:16]}")
+        with st.expander(header):
+            if note["image_path"] and os.path.exists(note["image_path"]):
+                st.image(note["image_path"], width=400)
+            for s in store.get_sentences([note["id"]], statuses=None):
+                c1, c2 = st.columns([4, 1])
+                c1.write(s["text"])
+                status = c2.selectbox(
+                    "Status", list(STATUS_LABELS), index=list(STATUS_LABELS).index(s["status"]),
+                    format_func=STATUS_LABELS.get, key=f"lib_{s['id']}",
+                    label_visibility="collapsed",
                 )
+                if status != s["status"]:
+                    store.update_sentence(s["id"], status=status)
+                    st.rerun()
+            if st.button("Delete note", key=f"del_{note['id']}"):
+                store.delete_note(note["id"])
+                st.rerun()
 
-                st.write(
-                    result["text"]
-                )
 
-            # ----------------------------------------------
-            # Reliability signals
-            # ----------------------------------------------
+# ---------------------------------------------------------------------------
 
-            with col2:
+def main():
+    st.title("📝 NOTEORIOUS")
+    st.caption("Handwritten notes → reviewed knowledge → summaries, flashcards, quizzes and answers.")
+    sidebar()
 
-                st.metric(
-                    "OCR Confidence",
-                    f"{result['confidence']:.1%}"
-                )
+    tabs = st.tabs(["Process", "Graph", "Study", "Ask", "Library"])
+    with tabs[0]:
+        process_tab()
+    with tabs[1]:
+        graph_tab()
+    with tabs[2]:
+        study_tab()
+    with tabs[3]:
+        ask_tab()
+    with tabs[4]:
+        library_tab()
 
-                st.metric(
-                    "Semantic Consistency",
-                    f"{result['semantic_score']:.1%}"
-                )
 
-                kg_status = (
-                    "✓ Consistent"
-                    if result["kg_consistent"]
-                    else "✕ Conflict"
-                )
-
-                st.metric(
-                    "KG Consistency",
-                    kg_status
-                )
-
-                st.metric(
-                    "Overall Reliability",
-                    f"{result['reliability_score']:.1%}"
-                )
-
-            # ----------------------------------------------
-            # KG conflicts
-            # ----------------------------------------------
-
-            if result["kg_conflicts"]:
-
-                st.error(
-                    "⚠ Knowledge Graph Conflict Detected"
-                )
-
-                for conflict in result["kg_conflicts"]:
-
-                    st.write(
-                        f"Existing: "
-                        f"`{conflict['source']}` "
-                        f"--[{conflict['relation']}]--> "
-                        f"`{conflict['existing_target']}`"
-                    )
-
-                    st.write(
-                        f"Candidate: "
-                        f"`{conflict['source']}` "
-                        f"--[{conflict['relation']}]--> "
-                        f"`{conflict['candidate_target']}`"
-                    )
-
-            # ----------------------------------------------
-            # Final decision
-            # ----------------------------------------------
-
-            if result["action"] == "ACCEPT":
-
-                st.success(
-                    "✓ ACCEPT — High reliability"
-                )
-
-            elif result["action"] == "VERIFY":
-
-                st.warning(
-                    "⚠ VERIFY — Potentially unreliable knowledge"
-                )
-
-            else:
-
-                st.error(
-                    "✕ ASK — Student verification required"
-                )
-
-        # ==================================================
-        # KNOWLEDGE GRAPH
-        # ==================================================
-
-        st.divider()
-
-        st.subheader("Knowledge Graph")
-
-        if len(graph.nodes) == 0:
-
-            st.info(
-                "No relationships could be extracted "
-                "from the recognized text yet."
-            )
-
-        else:
-
-            st.write(
-                f"Extracted {len(graph.nodes)} concepts "
-                f"and {len(graph.edges)} relationships."
-            )
-
-            figure = draw_knowledge_graph(
-                graph
-            )
-
-            st.pyplot(
-                figure,
-                use_container_width=True
-            )
+main()

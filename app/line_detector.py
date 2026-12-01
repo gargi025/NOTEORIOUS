@@ -1,151 +1,75 @@
-from paddleocr import TextDetection
+"""PaddleOCR text-region detection."""
+
+from __future__ import annotations
+
+import logging
+from typing import Union
+
+import numpy as np
+
+log = logging.getLogger(__name__)
+
+Box = tuple[int, int, int, int]
+
+
+def polygons_to_boxes(polys) -> list[Box]:
+    boxes = []
+    for poly in polys:
+        xs = [p[0] for p in poly]
+        ys = [p[1] for p in poly]
+        boxes.append((int(min(xs)), int(min(ys)), int(max(xs)), int(max(ys))))
+    return boxes
+
+
+def sort_reading_order(boxes: list[Box]) -> list[Box]:
+    """
+    Group boxes into rows (vertical overlap > 50% of the smaller box) and
+    sort rows top-to-bottom, boxes within a row left-to-right. Sorting by
+    (y1, x1) alone breaks when two words on one line start a few pixels
+    apart vertically.
+    """
+
+    rows: list[list[Box]] = []
+    for box in sorted(boxes, key=lambda b: (b[1] + b[3]) / 2):
+        placed = False
+        for row in rows:
+            ref = row[0]
+            overlap = min(box[3], ref[3]) - max(box[1], ref[1])
+            smaller = min(box[3] - box[1], ref[3] - ref[1]) or 1
+            if overlap / smaller > 0.5:
+                row.append(box)
+                placed = True
+                break
+        if not placed:
+            rows.append([box])
+
+    ordered = []
+    for row in sorted(rows, key=lambda r: min(b[1] for b in r)):
+        ordered.extend(sorted(row, key=lambda b: b[0]))
+    return ordered
 
 
 class TextLineDetector:
 
     def __init__(self):
+        from paddleocr import TextDetection
 
-        print("Loading PaddleOCR text detector...")
+        log.info("Loading PaddleOCR text detector...")
+        try:
+            # Matches the call that worked on the team's PaddleOCR version.
+            self.model = TextDetection(engine="paddle")
+        except TypeError:
+            # PaddleOCR versions without the `engine` argument.
+            self.model = TextDetection()
 
-        self.model = TextDetection(
-            engine="paddle"
-        )
+    def detect(self, image: Union[str, np.ndarray]) -> list[Box]:
+        output = self.model.predict(image)
 
-        print("PaddleOCR text detector loaded.")
-
-    def detect(self, image_path):
-
-        output = self.model.predict(
-            image_path
-        )
-
-        boxes = []
-
+        boxes: list[Box] = []
         for result in output:
+            polys = result.json["res"]["dt_polys"]
+            boxes.extend(polygons_to_boxes(polys))
 
-            data = result.json
-
-            polys = data["res"]["dt_polys"]
-
-            for poly in polys:
-
-                x_coords = [
-                    point[0]
-                    for point in poly
-                ]
-
-                y_coords = [
-                    point[1]
-                    for point in poly
-                ]
-
-                boxes.append(
-                    (
-                        int(min(x_coords)),
-                        int(min(y_coords)),
-                        int(max(x_coords)),
-                        int(max(y_coords))
-                    )
-                )
-
-        # Sort top-to-bottom
-        boxes.sort(
-            key=lambda box: (
-                box[1],
-                box[0]
-            )
-        )
-
-        print("\nRAW PADDLE BOXES:")
-
-        for i, box in enumerate(boxes):
-            print(f"  {i + 1}: {box}")
-
-
+        boxes = sort_reading_order(boxes)
+        log.debug("Detected boxes: %s", boxes)
         return boxes
-
-    def _merge_wrapped_lines(self, boxes, image_path):
-
-        if len(boxes) <= 1:
-            return boxes
-
-        from PIL import Image
-
-        image = Image.open(image_path)
-        image_width = image.width
-
-        merged = []
-
-        i = 0
-
-        while i < len(boxes):
-
-            current = boxes[i]
-
-            if i == len(boxes) - 1:
-                merged.append(current)
-                break
-
-            next_box = boxes[i + 1]
-
-            x1, y1, x2, y2 = current
-            nx1, ny1, nx2, ny2 = next_box
-
-            current_width = x2 - x1
-            next_width = nx2 - nx1
-
-            # ------------------------------------------------
-            # Detect a wrapped continuation line
-            # ------------------------------------------------
-
-            current_reaches_right = (
-                x2 >= image_width * 0.70
-            )
-
-            next_is_short = (
-                next_width < current_width * 0.60
-            )
-
-            similar_left_margin = (
-                abs(nx1 - x1)
-                <= image_width * 0.10
-            )
-
-            # The next region should be below the current one.
-            # Some overlap is expected because PaddleOCR boxes
-            # around handwriting can be vertically tall.
-            next_is_below = (
-                ny1 > y1
-            )
-
-            should_merge = (
-                current_reaches_right
-                and next_is_short
-                and similar_left_margin
-                and next_is_below
-            )
-
-            if should_merge:
-
-                merged_box = (
-                    min(x1, nx1),
-                    min(y1, ny1),
-                    max(x2, nx2),
-                    max(y2, ny2)
-                )
-
-                merged.append(
-                    merged_box
-                )
-
-                i += 2
-
-            else:
-
-                merged.append(
-                    current
-                )
-
-                i += 1
-
-        return merged

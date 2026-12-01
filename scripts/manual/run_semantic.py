@@ -1,3 +1,11 @@
+"""Manual check that needs real models. Run from the repo root:
+    python scripts/manual/run_semantic.py
+"""
+import sys
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+
 from app.semantic_consistency import calculate_semantic_consistency
 
 

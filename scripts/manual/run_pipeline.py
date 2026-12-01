@@ -1,7 +1,15 @@
+"""Manual check that needs real models. Run from the repo root:
+    python scripts/manual/run_pipeline.py
+"""
+import sys
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+
 from app.pipeline import HandwritingPipeline
 
 
-IMAGE_PATH = "data/samples/current_upload.png"
+IMAGE_PATH = sys.argv[1] if len(sys.argv) > 1 else "data/samples/current_upload.png"
 
 
 pipeline = HandwritingPipeline()

@@ -66,3 +66,11 @@ typing_extensions==4.16.0
 urllib3==2.8.0
 uvicorn==0.54.0
 websockets==17.2
+
+# --- Added: imported by the code but missing from the original file ---
+paddleocr==3.7.0
+paddlepaddle==3.3.1
+sentence-transformers==6.3.0
+
+# --- Tests ---
+pytest>=8
