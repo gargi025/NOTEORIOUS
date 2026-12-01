@@ -22,10 +22,11 @@ class HandwritingRecognizer:
         )
 
         self.model = VisionEncoderDecoderModel.from_pretrained(
-            MODEL_NAME
+            MODEL_NAME,
+            device_map=self.device,
+            dtype=torch.float32,
         )
-
-        self.model.to(self.device)
+        
         self.model.eval()
 
         print("TrOCR loaded successfully.")
