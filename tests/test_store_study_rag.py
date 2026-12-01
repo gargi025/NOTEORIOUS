@@ -41,7 +41,7 @@ def test_store_roundtrip_and_status(store):
     note_id = store.add_note("Biology", _sentences(["Plants make food."], action="VERIFY"))
     assert store.get_sentences([note_id]) == []           # pending excluded
     [pending] = store.get_sentences([note_id], statuses=["pending"])
-    assert pending["triples"] == []                         # no rule match
+    assert pending["triples"][0]["relation"] == "makes"
 
     store.update_sentence(pending["id"], text="Plants make glucose.", status="accepted")
     [s] = store.get_sentences([note_id])

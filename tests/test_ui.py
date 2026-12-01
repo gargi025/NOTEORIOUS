@@ -79,6 +79,27 @@ def test_full_flow_typed_text(app):
     assert "**Earth**" in md                       # rule summary grouped by subject
     assert "orbits the Moon" not in md and "around Moon [" not in md  # rejected
 
+    # Flashcards -> review deck -> spaced-repetition review.
+    next(b for b in at.button if b.label == "Add to review deck").click().run()
+    assert not at.exception, at.exception
+    assert any("Added" in x.value for x in at.success)
+    next(b for b in at.button if b.label == "Show answer").click().run()
+    next(b for b in at.button if b.label == "Good").click().run()
+    assert not at.exception, at.exception
+
+    # Quiz: answer everything with the first option and submit; attempts are logged.
+    for r in at.radio:
+        if r.key and r.key.startswith("q_"):
+            r.set_value(r.options[0])
+    next(b for b in at.button if b.label == "Submit").click().run()
+    assert not at.exception, at.exception
+    assert any(m.label == "Score" for m in at.metric)
+    from app.store import NoteStore
+    from app import config
+    store = NoteStore(config.settings.db_path, FakeEmbedder())
+    assert store.progress()["quiz_attempts"] > 0
+    assert any(c["repetitions"] == 1 for c in store.get_cards())   # one card reviewed
+
     # Ask: extractive answer with citations.
     at.chat_input[0].set_value("What does Earth revolve around?").run()
     assert not at.exception, at.exception

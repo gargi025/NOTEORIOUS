@@ -116,6 +116,7 @@ class HandwritingPipeline:
             ocr = self.recognizer.recognize(crop)
             lines.append({
                 "index": index,
+                "page": 0,
                 "box": tuple(box),
                 "crop": crop,
                 "raw_text": ocr["text"],
@@ -156,17 +157,37 @@ class HandwritingPipeline:
     # ------------------------------------------------------------------
 
     def process(self, image: Union[str, Image.Image]) -> dict:
-        page = self._load(image)
-        boxes = self._detect(page)
-        physical = self._recognize(page, boxes)
+        return self.process_pages([image])
+
+    def process_pages(self, images, progress=None) -> dict:
+        """
+        Process several pages as one note. Lines keep a `page` index and
+        sentences never continue across a page break unless the text says
+        so (the merger sees the lines in reading order either way).
+        """
+
+        pages, physical = [], []
+        for page_index, image in enumerate(images):
+            page = self._load(image)
+            pages.append(page)
+            lines = self._recognize(page, self._detect(page))
+            for line in lines:
+                line["page"] = page_index
+                line["index"] = len(physical)
+                physical.append(line)
+            if progress:
+                progress(page_index + 1, len(images))
+
         self._correct(physical)
-        return self.analyse_lines(physical, page=page)
+        result = self.analyse_lines(physical, page=pages[0] if pages else None)
+        result["pages"] = pages
+        return result
 
     def analyse_text(self, text: str) -> dict:
         """Run the post-OCR stages on typed text (one physical line per row)."""
         physical = [
             {
-                "index": i, "box": None, "crop": None,
+                "index": i, "box": None, "crop": None, "page": 0,
                 "raw_text": line, "text": line, "confidence": 1.0,
                 "corrected": False, "correction_rejected": False,
             }
@@ -209,6 +230,8 @@ class HandwritingPipeline:
                 "line_number": i + 1,
                 "text": sentence.text,
                 "raw_text": raw_text,
+                "section": sentence.section,
+                "kind": sentence.kind,
                 "source_lines": sentence.source_lines,
                 "corrected": any(physical[j]["corrected"] for j in sentence.source_lines),
                 "confidence": confidence,

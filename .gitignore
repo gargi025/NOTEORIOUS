@@ -70,3 +70,6 @@ data/samples/current_upload.png
 
 # Virtual environment
 .venv/
+
+# Evaluation outputs
+eval/results/

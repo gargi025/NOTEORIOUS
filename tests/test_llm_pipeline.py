@@ -236,3 +236,27 @@ def test_analyse_text_without_image():
 def test_empty_page():
     out = _pipeline([]).process(_page())
     assert out["lines"] == [] and out["graph"].number_of_nodes() == 0
+
+
+def test_process_pages_keeps_page_index_and_provenance():
+    p = _pipeline([("Sun is a star", 0.9), ("Earth has the Moon.", 0.8)])
+    p.detector = FakeDetector(1)  # one line per page
+    out = p.process_pages([_page(), _page()])
+    assert [l["page"] for l in out["physical_lines"]] == [0, 1]
+    assert [l["index"] for l in out["physical_lines"]] == [0, 1]
+    assert [s["source_lines"] for s in out["lines"]] == [[0], [1]]
+    assert len(out["pages"]) == 2
+
+
+def test_load_pages_png_and_pdf(tmp_path):
+    from app.documents import load_pages
+
+    img = Image.new("RGB", (300, 200), "white")
+    png = tmp_path / "a.png"
+    img.save(png)
+    assert len(load_pages(str(png))) == 1
+
+    pdf = tmp_path / "a.pdf"
+    img.save(pdf, save_all=True, append_images=[img])
+    pages = load_pages(pdf.read_bytes())
+    assert len(pages) == 2 and pages[0].mode == "RGB"

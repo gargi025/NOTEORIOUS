@@ -71,6 +71,7 @@ websockets==17.2
 paddleocr==3.7.0
 paddlepaddle==3.3.1
 sentence-transformers==6.3.0
+pypdfium2==5.14.0
 
 # --- Tests ---
 pytest>=8

@@ -21,7 +21,10 @@ from app.rag import extract_citations, strip_invalid_citations
 
 
 def number_sources(sentences: Sequence[dict]) -> str:
-    return "\n".join(f"[{i + 1}] {s['text']}" for i, s in enumerate(sentences))
+    return "\n".join(
+        f"[{i + 1}] " + (f"({s['section']}) " if s.get("section") else "") + s["text"]
+        for i, s in enumerate(sentences)
+    )
 
 
 def _triples(sentence: dict) -> list[dict]:
@@ -59,19 +62,27 @@ Write a concise revision summary as 3-8 markdown bullet points grouped by topic.
 def rule_summary(sentences: Sequence[dict]) -> str:
     """Group facts by subject using the extracted triples."""
 
-    groups: "OrderedDict[str, list[str]]" = OrderedDict()
-    loose: list[str] = []
-
+    by_section: "OrderedDict[str, list[tuple[int, dict]]]" = OrderedDict()
     for i, s in enumerate(sentences, start=1):
-        triples = _triples(s)
-        if not triples:
-            loose.append(f"- {s['text']} [{i}]")
-            continue
-        for t in triples:
-            groups.setdefault(t["subject"], []).append(f"{t['relation']} {t['object']} [{i}]")
+        by_section.setdefault(s.get("section") or "", []).append((i, s))
 
-    lines = [f"- **{subject}**: " + "; ".join(facts) for subject, facts in groups.items()]
-    return "\n".join(lines + loose)
+    out: list[str] = []
+    for section, items in by_section.items():
+        groups: "OrderedDict[str, list[str]]" = OrderedDict()
+        loose: list[str] = []
+        for i, s in items:
+            triples = _triples(s)
+            if not triples:
+                loose.append(f"- {s['text']} [{i}]")
+                continue
+            for t in triples:
+                groups.setdefault(t["subject"], []).append(f"{t['relation']} {t['object']} [{i}]")
+
+        if section:
+            out.append(("\n" if out else "") + f"#### {section}")
+        out += [f"- **{subject}**: " + "; ".join(facts) for subject, facts in groups.items()]
+        out += loose
+    return "\n".join(out)
 
 
 def summarize(sentences: Sequence[dict], llm=None) -> dict:

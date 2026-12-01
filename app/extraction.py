@@ -62,6 +62,26 @@ _PATTERNS: list[tuple[re.Pattern, callable]] = [
         ),
         lambda m: (m.group(1), m.group(2), m.group(3)),
     ),
+    # X is part of / made of / located in / called / known as Y, X means Y
+    (
+        re.compile(
+            r"^(.*?)\s+(is part of|are part of|is made of|are made of|"
+            r"is located in|is found in|are found in|is called|are called|"
+            r"is known as|means|refers to)\s+(.+?)\.?$",
+            re.IGNORECASE,
+        ),
+        lambda m: (m.group(1), re.sub(r"^are ", "is ", m.group(2).lower()), m.group(3)),
+    ),
+    # X <verb> Y for common textbook verbs
+    (
+        re.compile(
+            r"^(.*?)\s+(contains?|consists? of|produces?|causes?|includes?|"
+            r"requires?|converts?|absorbs?|releases?|stores?|controls?|"
+            r"protects?|transports?|makes?|forms?|uses?|needs?|depends on)\s+(.+?)\.?$",
+            re.IGNORECASE,
+        ),
+        lambda m: (m.group(1), _base_verb(m.group(2)), m.group(3)),
+    ),
     # X has Y
     (
         re.compile(r"^(.*?)\s+(?:has|have)\s+(.+?)\.?$", re.IGNORECASE),
@@ -72,7 +92,25 @@ _PATTERNS: list[tuple[re.Pattern, callable]] = [
         re.compile(r"^(.*?)\s+(?:is|are)\s+(.+?)\.?$", re.IGNORECASE),
         lambda m: (m.group(1), "is", m.group(2)),
     ),
+    # Note-style definitions:  X: Y   X - Y   X → Y   X = Y
+    (
+        re.compile(r"^([^:=–—→-]{1,40}?)\s*(?::|–|—|→|\s-\s)\s*(.+?)\.?$"),
+        lambda m: (m.group(1), "is", m.group(2)),
+    ),
+    (
+        re.compile(r"^([^=]{1,40}?)\s*=\s*(.+?)\.?$"),
+        lambda m: (m.group(1), "equals", m.group(2)),
+    ),
 ]
+
+
+def _base_verb(verb: str) -> str:
+    """'contains' -> 'contains', 'contain' -> 'contains' (3rd person form)."""
+    verb = verb.lower()
+    head, _, rest = verb.partition(" ")
+    if not head.endswith("s") and head not in {"depends"}:
+        head = head + ("es" if head.endswith(("sh", "ch", "x")) else "s")
+    return f"{head} {rest}".strip()
 
 
 class RuleBasedExtractor:
@@ -90,9 +128,12 @@ class RuleBasedExtractor:
             subject, relation, obj = build(match)
             subject, obj = clean_entity(subject), clean_entity(obj)
 
-            if subject and obj:
-                return [Triple(subject, clean_relation(relation), obj, "rule")]
-            return []
+            # A subject that is itself a clause ("Sun is the star that")
+            # means a later verb matched; try the next pattern instead.
+            if (not subject or not obj or len(subject.split()) > 6
+                    or re.search(r"\b(is|are|that|which)\b", subject, re.IGNORECASE)):
+                continue
+            return [Triple(subject, clean_relation(relation), obj, "rule")]
 
         return []
 

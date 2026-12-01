@@ -39,6 +39,46 @@ def test_merge_splits_two_sentences_on_one_line():
     assert all(s.source_lines == [0] for s in merged)
 
 
+def test_merge_bullets_headings_and_unpunctuated_notes():
+    merged = merge_logical_lines_with_sources([
+        "Solar System",
+        "- Sun is a star",
+        "- Earth has one moon",
+        "Planets:",
+        "1. Mercury closest to the Sun",
+        "Photosynthesis",
+        "Plants make food using",
+        "sunlight and water",
+        "Chlorophyll is green",
+    ])
+    got = [(s.section, s.kind, s.text, s.source_lines) for s in merged]
+    assert got == [
+        ("Solar System", "bullet", "Sun is a star", [1]),
+        ("Solar System", "bullet", "Earth has one moon", [2]),
+        ("Planets", "bullet", "Mercury closest to the Sun", [4]),
+        ("Photosynthesis", "sentence", "Plants make food using sunlight and water", [6, 7]),
+        ("Photosynthesis", "sentence", "Chlorophyll is green", [8]),
+    ]
+
+
+def test_merge_dangling_word_continues_even_if_next_is_capitalised():
+    merged = merge_logical_lines(["Mars is the fourth planet from the", "Sun."])
+    assert merged == ["Mars is the fourth planet from the Sun."]
+
+
+def test_merge_sentence_end_mid_line_carries_rest():
+    merged = merge_logical_lines_with_sources(["Earth is round. Mars is", "red."])
+    assert [(s.text, s.source_lines) for s in merged] == [
+        ("Earth is round.", [0]),
+        ("Mars is red.", [0, 1]),
+    ]
+
+
+def test_statement_is_not_mistaken_for_heading():
+    merged = merge_logical_lines(["Sun is a star", "Earth has a moon"])
+    assert merged == ["Sun is a star", "Earth has a moon"]
+
+
 def test_merge_backwards_compatible():
     assert merge_logical_lines(["a b", "c."]) == ["a b c."]
 
@@ -72,8 +112,25 @@ def test_rule_extraction(sentence, expected):
     assert (t.subject, t.relation, t.object) == expected
 
 
+@pytest.mark.parametrize(
+    "sentence,expected",
+    [
+        ("Cells contain DNA", ("Cells", "contains", "DNA")),
+        ("Nucleus is part of the cell", ("Nucleus", "is part of", "cell")),
+        ("Inertia - resistance to change in motion", ("Inertia", "is", "resistance to change in motion")),
+        ("Photosynthesis: light to chemical energy", ("Photosynthesis", "is", "light to chemical energy")),
+        ("F = ma", ("F", "equals", "ma")),
+        # A later verb inside the object must not hijack the subject.
+        ("Mitochondria is the powerhouse that makes energy", ("Mitochondria", "is", "powerhouse that makes energy")),
+    ],
+)
+def test_rule_extraction_note_patterns(sentence, expected):
+    [t] = RuleBasedExtractor().extract(sentence)
+    assert (t.subject, t.relation, t.object) == expected
+
+
 def test_rule_extraction_no_match():
-    assert RuleBasedExtractor().extract("Photosynthesis needs light") == []
+    assert RuleBasedExtractor().extract("Mercury closest to the Sun") == []
 
 
 def test_graph_edges_keep_sentence_index(solar_lines):

@@ -16,10 +16,12 @@ from __future__ import annotations
 import json
 import os
 import sqlite3
-from datetime import datetime, timezone
+from datetime import date, datetime, timezone
 from typing import Iterable, Optional, Sequence
 
 import numpy as np
+
+from app.srs import CardState, is_mature, sm2
 
 STATUSES = ("accepted", "pending", "rejected")
 
@@ -41,9 +43,37 @@ CREATE TABLE IF NOT EXISTS sentences (
     action TEXT,
     reliability REAL,
     triples TEXT,
-    embedding BLOB
+    embedding BLOB,
+    section TEXT
 );
 CREATE INDEX IF NOT EXISTS idx_sentences_note ON sentences(note_id);
+
+-- Adaptive revision
+CREATE TABLE IF NOT EXISTS cards (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    sentence_id INTEGER NOT NULL REFERENCES sentences(id) ON DELETE CASCADE,
+    front TEXT NOT NULL,
+    back TEXT NOT NULL,
+    ease REAL NOT NULL DEFAULT 2.5,
+    interval INTEGER NOT NULL DEFAULT 0,
+    repetitions INTEGER NOT NULL DEFAULT 0,
+    lapses INTEGER NOT NULL DEFAULT 0,
+    due TEXT NOT NULL,
+    created_at TEXT NOT NULL,
+    UNIQUE (sentence_id, front)
+);
+CREATE TABLE IF NOT EXISTS reviews (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    card_id INTEGER NOT NULL REFERENCES cards(id) ON DELETE CASCADE,
+    grade INTEGER NOT NULL,
+    reviewed_at TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS quiz_attempts (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    sentence_id INTEGER NOT NULL REFERENCES sentences(id) ON DELETE CASCADE,
+    correct INTEGER NOT NULL,
+    answered_at TEXT NOT NULL
+);
 """
 
 
@@ -62,6 +92,14 @@ class NoteStore:
         self.conn.row_factory = sqlite3.Row
         self.conn.execute("PRAGMA foreign_keys = ON")
         self.conn.executescript(_SCHEMA)
+        self._migrate()
+
+    def _migrate(self) -> None:
+        """Add columns introduced after the first release to old databases."""
+        columns = {r["name"] for r in self.conn.execute("PRAGMA table_info(sentences)")}
+        if "section" not in columns:
+            with self.conn:
+                self.conn.execute("ALTER TABLE sentences ADD COLUMN section TEXT")
 
     # ------------------------------------------------------------------
     # Helpers
@@ -112,13 +150,14 @@ class NoteStore:
                 self.conn.execute(
                     """INSERT INTO sentences
                        (note_id, position, text, raw_text, status, action,
-                        reliability, triples, embedding)
-                       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                        reliability, triples, embedding, section)
+                       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
                     (
                         note_id, position, s["text"], s.get("raw_text"),
                         status, s.get("action"), s.get("reliability_score"),
                         json.dumps(s.get("triples") or []),
                         np.asarray(vec, dtype=np.float32).tobytes(),
+                        s.get("section"),
                     ),
                 )
         return note_id
@@ -233,3 +272,124 @@ class NoteStore:
             d["score"] = float(scores[i])
             results.append(d)
         return results
+
+    # ------------------------------------------------------------------
+    # Flashcards (spaced repetition)
+    # ------------------------------------------------------------------
+
+    @staticmethod
+    def _now() -> str:
+        return datetime.now(timezone.utc).isoformat(timespec="seconds")
+
+    def add_cards(self, cards: Sequence[dict], today: Optional[date] = None) -> int:
+        """
+        cards: dicts with "front", "back", "sentence_id". Duplicates (same
+        front for the same sentence) are ignored. Returns how many were added.
+        """
+        today = today or date.today()
+        added = 0
+        with self.conn:
+            for c in cards:
+                cur = self.conn.execute(
+                    """INSERT OR IGNORE INTO cards (sentence_id, front, back, due, created_at)
+                       VALUES (?, ?, ?, ?, ?)""",
+                    (c["sentence_id"], c["front"], c["back"], today.isoformat(), self._now()),
+                )
+                added += cur.rowcount
+        return added
+
+    def get_cards(
+        self,
+        note_ids: Optional[Iterable[int]] = None,
+        due_only: bool = False,
+        today: Optional[date] = None,
+        limit: Optional[int] = None,
+    ) -> list[dict]:
+        today = today or date.today()
+        sql = (
+            "SELECT c.*, s.text AS sentence, s.note_id, n.title AS note_title "
+            "FROM cards c JOIN sentences s ON s.id = c.sentence_id "
+            "JOIN notes n ON n.id = s.note_id WHERE s.status = 'accepted'"
+        )
+        params: list = []
+        if note_ids is not None:
+            ids = list(note_ids)
+            if not ids:
+                return []
+            sql += f" AND s.note_id IN ({','.join('?' * len(ids))})"
+            params += ids
+        if due_only:
+            sql += " AND c.due <= ?"
+            params.append(today.isoformat())
+        sql += " ORDER BY c.due, c.id"
+        if limit:
+            sql += f" LIMIT {int(limit)}"
+        return [dict(r) for r in self.conn.execute(sql, params).fetchall()]
+
+    def review_card(self, card_id: int, grade: int, today: Optional[date] = None) -> dict:
+        today = today or date.today()
+        row = self.conn.execute("SELECT * FROM cards WHERE id = ?", (card_id,)).fetchone()
+        if row is None:
+            raise KeyError(card_id)
+        state = CardState(row["ease"], row["interval"], row["repetitions"], row["lapses"],
+                          date.fromisoformat(row["due"]))
+        new = sm2(state, grade, today)
+        with self.conn:
+            self.conn.execute(
+                """UPDATE cards SET ease = ?, interval = ?, repetitions = ?, lapses = ?, due = ?
+                   WHERE id = ?""",
+                (new.ease, new.interval, new.repetitions, new.lapses, new.due.isoformat(), card_id),
+            )
+            self.conn.execute(
+                "INSERT INTO reviews (card_id, grade, reviewed_at) VALUES (?, ?, ?)",
+                (card_id, grade, self._now()),
+            )
+        return {"interval": new.interval, "due": new.due.isoformat(), "ease": new.ease}
+
+    # ------------------------------------------------------------------
+    # Quiz history and progress
+    # ------------------------------------------------------------------
+
+    def log_quiz_attempts(self, results: Sequence[tuple[int, bool]]) -> None:
+        """results: (sentence_id, correct) pairs."""
+        with self.conn:
+            self.conn.executemany(
+                "INSERT INTO quiz_attempts (sentence_id, correct, answered_at) VALUES (?, ?, ?)",
+                [(sid, int(ok), self._now()) for sid, ok in results],
+            )
+
+    def sentence_stats(self, note_ids: Optional[Iterable[int]] = None) -> dict:
+        """sentence id -> {"attempts", "correct", "ease"} (ease = mean card ease)."""
+        sql = """
+            SELECT s.id,
+                   (SELECT COUNT(*) FROM quiz_attempts q WHERE q.sentence_id = s.id) AS attempts,
+                   (SELECT COALESCE(SUM(correct), 0) FROM quiz_attempts q WHERE q.sentence_id = s.id) AS correct,
+                   (SELECT AVG(ease) FROM cards c WHERE c.sentence_id = s.id) AS ease
+            FROM sentences s WHERE s.status = 'accepted'"""
+        params: list = []
+        if note_ids is not None:
+            ids = list(note_ids)
+            if not ids:
+                return {}
+            sql += f" AND s.note_id IN ({','.join('?' * len(ids))})"
+            params += ids
+        return {
+            r["id"]: {"attempts": r["attempts"], "correct": r["correct"], "ease": r["ease"]}
+            for r in self.conn.execute(sql, params).fetchall()
+        }
+
+    def progress(self, note_ids: Optional[Iterable[int]] = None, today: Optional[date] = None) -> dict:
+        today = today or date.today()
+        cards = self.get_cards(note_ids)
+        stats = self.sentence_stats(note_ids)
+        attempts = sum(s["attempts"] for s in stats.values())
+        correct = sum(s["correct"] for s in stats.values())
+        return {
+            "cards": len(cards),
+            "due": sum(c["due"] <= today.isoformat() for c in cards),
+            "mature": sum(is_mature(CardState(interval=c["interval"])) for c in cards),
+            "quiz_attempts": attempts,
+            "quiz_accuracy": correct / attempts if attempts else None,
+            "sentences_practised": sum(1 for s in stats.values() if s["attempts"]),
+            "sentences": len(stats),
+        }

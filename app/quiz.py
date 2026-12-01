@@ -97,10 +97,32 @@ def rule_quiz(sentences: Sequence[dict], n: int = 5, seed: int = 0) -> list[dict
     return questions
 
 
-def make_quiz(sentences: Sequence[dict], llm=None, n: int = 5, seed: int = 0) -> dict:
+def make_quiz(
+    sentences: Sequence[dict],
+    llm=None,
+    n: int = 5,
+    seed: int = 0,
+    stats: Optional[dict] = None,
+) -> dict:
+    """
+    If `stats` (from NoteStore.sentence_stats) is given the quiz is
+    adaptive: it is built from a subset of sentences sampled by weakness.
+    The returned "sentences" list is what the question "sources" refer to.
+    """
     if not sentences:
-        return {"questions": [], "mode": "none"}
+        return {"questions": [], "mode": "none", "sentences": []}
 
+    if stats is not None:
+        from app.srs import select_for_practice
+        sentences = select_for_practice(sentences, stats, k=max(2 * n, 8), seed=seed)
+
+    result = _make_quiz(sentences, llm, n, seed)
+    result["sentences"] = list(sentences)
+    result["adaptive"] = stats is not None
+    return result
+
+
+def _make_quiz(sentences: Sequence[dict], llm, n: int, seed: int) -> dict:
     if llm is not None:
         try:
             data = llm.generate_json(

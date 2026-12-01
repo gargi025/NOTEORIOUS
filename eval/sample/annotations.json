@@ -1,0 +1,573 @@
+{
+ "name": "sample (illustrative, text-only)",
+ "_note": "Tiny hand-written example set to demonstrate the evaluation format and outputs. It is NOT a benchmark: there are no handwriting images, so OCR metrics are not computed. Replace with annotated photos of real notes for reportable results.",
+ "pages": [
+  {
+   "id": "p01",
+   "writer": "w1",
+   "lines": [
+    {
+     "text": "Solar System"
+    },
+    {
+     "text": "- Sun is a star"
+    },
+    {
+     "text": "- Earth is the third planet from the Sun"
+    },
+    {
+     "text": "- Earth revolves around the Sun"
+    },
+    {
+     "text": "- Moon orbits the Earth"
+    },
+    {
+     "text": "- Mars is the fourth planet from the Sun"
+    }
+   ],
+   "statements": [
+    {
+     "text": "Sun is a star",
+     "triples": [
+      [
+       "Sun",
+       "is",
+       "star"
+      ]
+     ],
+     "correct": true
+    },
+    {
+     "text": "Earth is the third planet from the Sun",
+     "triples": [
+      [
+       "Earth",
+       "third planet from",
+       "Sun"
+      ]
+     ],
+     "correct": true
+    },
+    {
+     "text": "Earth revolves around the Sun",
+     "triples": [
+      [
+       "Earth",
+       "revolves around",
+       "Sun"
+      ]
+     ],
+     "correct": true
+    },
+    {
+     "text": "Moon orbits the Earth",
+     "triples": [
+      [
+       "Moon",
+       "orbits",
+       "Earth"
+      ]
+     ],
+     "correct": true
+    },
+    {
+     "text": "Mars is the fourth planet from the Sun",
+     "triples": [
+      [
+       "Mars",
+       "fourth planet from",
+       "Sun"
+      ]
+     ],
+     "correct": true
+    }
+   ]
+  },
+  {
+   "id": "p02",
+   "writer": "w1",
+   "lines": [
+    {
+     "text": "Planets"
+    },
+    {
+     "text": "- Venus is the second planet from the Sun"
+    },
+    {
+     "text": "- Jupiter is the fifth planet from the Sun"
+    },
+    {
+     "text": "- Mars is the third planet from the Sun"
+    },
+    {
+     "text": "- Earth has one moon"
+    },
+    {
+     "text": "- Earth revolves around the Moon"
+    }
+   ],
+   "statements": [
+    {
+     "text": "Venus is the second planet from the Sun",
+     "triples": [
+      [
+       "Venus",
+       "second planet from",
+       "Sun"
+      ]
+     ],
+     "correct": true
+    },
+    {
+     "text": "Jupiter is the fifth planet from the Sun",
+     "triples": [
+      [
+       "Jupiter",
+       "fifth planet from",
+       "Sun"
+      ]
+     ],
+     "correct": true
+    },
+    {
+     "text": "Mars is the third planet from the Sun",
+     "triples": [
+      [
+       "Mars",
+       "third planet from",
+       "Sun"
+      ]
+     ],
+     "correct": false
+    },
+    {
+     "text": "Earth has one moon",
+     "triples": [
+      [
+       "Earth",
+       "has",
+       "one moon"
+      ]
+     ],
+     "correct": true
+    },
+    {
+     "text": "Earth revolves around the Moon",
+     "triples": [
+      [
+       "Earth",
+       "revolves around",
+       "Moon"
+      ]
+     ],
+     "correct": false
+    }
+   ]
+  },
+  {
+   "id": "p03",
+   "writer": "w2",
+   "lines": [
+    {
+     "text": "Cell Biology"
+    },
+    {
+     "text": "- Cells contain DNA"
+    },
+    {
+     "text": "- Nucleus is part of the cell"
+    },
+    {
+     "text": "- Mitochondria produce energy"
+    },
+    {
+     "text": "- Ribosomes make proteins"
+    },
+    {
+     "text": "- Plants make food using sunlight"
+    }
+   ],
+   "statements": [
+    {
+     "text": "Cells contain DNA",
+     "triples": [
+      [
+       "Cells",
+       "contains",
+       "DNA"
+      ]
+     ],
+     "correct": true
+    },
+    {
+     "text": "Nucleus is part of the cell",
+     "triples": [
+      [
+       "Nucleus",
+       "is part of",
+       "cell"
+      ]
+     ],
+     "correct": true
+    },
+    {
+     "text": "Mitochondria produce energy",
+     "triples": [
+      [
+       "Mitochondria",
+       "produces",
+       "energy"
+      ]
+     ],
+     "correct": true
+    },
+    {
+     "text": "Ribosomes make proteins",
+     "triples": [
+      [
+       "Ribosomes",
+       "makes",
+       "proteins"
+      ]
+     ],
+     "correct": true
+    },
+    {
+     "text": "Plants make food using sunlight",
+     "triples": [
+      [
+       "Plants",
+       "makes",
+       "food"
+      ]
+     ],
+     "correct": true
+    }
+   ]
+  },
+  {
+   "id": "p04",
+   "writer": "w2",
+   "lines": [
+    {
+     "text": "Photosynthesis"
+    },
+    {
+     "text": "- Chlorophyll is green"
+    },
+    {
+     "text": "- Photosynthesis produces oxygen"
+    },
+    {
+     "text": "- Plants release carbon dioxide during photosynthesis"
+    },
+    {
+     "text": "- Leaves are called food factories"
+    },
+    {
+     "text": "- Roots absorb water"
+    }
+   ],
+   "statements": [
+    {
+     "text": "Chlorophyll is green",
+     "triples": [
+      [
+       "Chlorophyll",
+       "is",
+       "green"
+      ]
+     ],
+     "correct": true
+    },
+    {
+     "text": "Photosynthesis produces oxygen",
+     "triples": [
+      [
+       "Photosynthesis",
+       "produces",
+       "oxygen"
+      ]
+     ],
+     "correct": true
+    },
+    {
+     "text": "Plants release carbon dioxide during photosynthesis",
+     "triples": [
+      [
+       "Plants",
+       "releases",
+       "carbon dioxide"
+      ]
+     ],
+     "correct": false
+    },
+    {
+     "text": "Leaves are called food factories",
+     "triples": [
+      [
+       "Leaves",
+       "is called",
+       "food factories"
+      ]
+     ],
+     "correct": true
+    },
+    {
+     "text": "Roots absorb water",
+     "triples": [
+      [
+       "Roots",
+       "absorbs",
+       "water"
+      ]
+     ],
+     "correct": true
+    }
+   ]
+  },
+  {
+   "id": "p05",
+   "writer": "w3",
+   "lines": [
+    {
+     "text": "Physics"
+    },
+    {
+     "text": "- F = ma"
+    },
+    {
+     "text": "- Inertia - resistance to change in motion"
+    },
+    {
+     "text": "- Light travels faster than sound"
+    },
+    {
+     "text": "- Sound travels faster than light"
+    },
+    {
+     "text": "- Water boils at 50 degrees Celsius at sea level"
+    }
+   ],
+   "statements": [
+    {
+     "text": "F = ma",
+     "triples": [
+      [
+       "F",
+       "equals",
+       "ma"
+      ]
+     ],
+     "correct": true
+    },
+    {
+     "text": "Inertia - resistance to change in motion",
+     "triples": [
+      [
+       "Inertia",
+       "is",
+       "resistance to change in motion"
+      ]
+     ],
+     "correct": true
+    },
+    {
+     "text": "Light travels faster than sound",
+     "triples": [
+      [
+       "Light",
+       "travels faster than",
+       "sound"
+      ]
+     ],
+     "correct": true
+    },
+    {
+     "text": "Sound travels faster than light",
+     "triples": [
+      [
+       "Sound",
+       "travels faster than",
+       "light"
+      ]
+     ],
+     "correct": false
+    },
+    {
+     "text": "Water boils at 50 degrees Celsius at sea level",
+     "triples": [
+      [
+       "Water",
+       "boils at",
+       "50 degrees Celsius"
+      ]
+     ],
+     "correct": false
+    }
+   ]
+  },
+  {
+   "id": "p06",
+   "writer": "w3",
+   "lines": [
+    {
+     "text": "Chemistry"
+    },
+    {
+     "text": "- Water is H2O"
+    },
+    {
+     "text": "- Salt is sodium chloride"
+    },
+    {
+     "text": "- Oxygen is a noble gas"
+    },
+    {
+     "text": "- An atom contains protons"
+    },
+    {
+     "text": "- Acids have pH less than 7"
+    }
+   ],
+   "statements": [
+    {
+     "text": "Water is H2O",
+     "triples": [
+      [
+       "Water",
+       "is",
+       "H2O"
+      ]
+     ],
+     "correct": true
+    },
+    {
+     "text": "Salt is sodium chloride",
+     "triples": [
+      [
+       "Salt",
+       "is",
+       "sodium chloride"
+      ]
+     ],
+     "correct": true
+    },
+    {
+     "text": "Oxygen is a noble gas",
+     "triples": [
+      [
+       "Oxygen",
+       "is",
+       "noble gas"
+      ]
+     ],
+     "correct": false
+    },
+    {
+     "text": "An atom contains protons",
+     "triples": [
+      [
+       "atom",
+       "contains",
+       "protons"
+      ]
+     ],
+     "correct": true
+    },
+    {
+     "text": "Acids have pH less than 7",
+     "triples": [
+      [
+       "Acids",
+       "has",
+       "pH less than 7"
+      ]
+     ],
+     "correct": true
+    }
+   ]
+  },
+  {
+   "id": "p07",
+   "writer": "w4",
+   "lines": [
+    {
+     "text": "Geography"
+    },
+    {
+     "text": "- Mount Everest is the highest mountain in the world"
+    },
+    {
+     "text": "- Sahara is located in Africa"
+    },
+    {
+     "text": "- Nile is the longest river in Africa"
+    },
+    {
+     "text": "- Delhi is the capital of India"
+    },
+    {
+     "text": "- Mumbai is the capital of India"
+    }
+   ],
+   "statements": [
+    {
+     "text": "Mount Everest is the highest mountain in the world",
+     "triples": [
+      [
+       "Mount Everest",
+       "is",
+       "highest mountain in the world"
+      ]
+     ],
+     "correct": true
+    },
+    {
+     "text": "Sahara is located in Africa",
+     "triples": [
+      [
+       "Sahara",
+       "is located in",
+       "Africa"
+      ]
+     ],
+     "correct": true
+    },
+    {
+     "text": "Nile is the longest river in Africa",
+     "triples": [
+      [
+       "Nile",
+       "is",
+       "longest river in Africa"
+      ]
+     ],
+     "correct": true
+    },
+    {
+     "text": "Delhi is the capital of India",
+     "triples": [
+      [
+       "Delhi",
+       "is the capital of",
+       "India"
+      ]
+     ],
+     "correct": true
+    },
+    {
+     "text": "Mumbai is the capital of India",
+     "triples": [
+      [
+       "Mumbai",
+       "is the capital of",
+       "India"
+      ]
+     ],
+     "correct": false
+    }
+   ]
+  }
+ ]
+}

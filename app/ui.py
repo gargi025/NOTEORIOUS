@@ -4,9 +4,10 @@ NOTEORIOUS Streamlit app.
 Tabs:
     Process  - upload a page, review every sentence, save to the library
     Graph    - knowledge graph of the current page or saved notes
-    Study    - summary, flashcards and quiz from accepted sentences
+    Study    - summary, flashcards and (adaptive) quiz from accepted sentences
+    Review   - spaced-repetition flashcard review and progress
     Ask      - questions answered from your notes, with citations
-    Library  - saved notes and their review status
+    Library  - saved notes, review status, exports
 """
 
 import os
@@ -143,7 +144,9 @@ def sidebar():
 # Process tab
 # ---------------------------------------------------------------------------
 
-def render_sentence(i, line, physical):
+def render_sentence(i, line, physical, previous_section):
+    if line.get("section") and line["section"] != previous_section:
+        st.subheader(line["section"])
     st.divider()
     left, right = st.columns([3, 2])
 
@@ -176,11 +179,12 @@ def render_sentence(i, line, physical):
                 f"{t['subject']} —[{t['relation']}]→ {t['object']}" for t in line["triples"]
             ))
 
-        crops = [physical[j]["crop"] for j in line["source_lines"] if physical[j]["crop"] is not None]
+        crops = [(physical[j].get("page", 0), physical[j]["crop"])
+                 for j in line["source_lines"] if physical[j]["crop"] is not None]
         if crops:
             with st.expander("Source handwriting"):
-                for crop in crops:
-                    st.image(crop)
+                for page, crop in crops:
+                    st.image(crop, caption=f"page {page + 1}")
 
     with right:
         m1, m2 = st.columns(2)
@@ -217,6 +221,7 @@ def save_result(result, title, image_path):
             "action": line["action"],
             "reliability_score": line["reliability_score"],
             "triples": triples,
+            "section": line.get("section"),
         })
     return load_store().add_note(title, sentences, image_path=image_path, llm=result["llm"])
 
@@ -228,20 +233,31 @@ def process_tab():
                       label_visibility="collapsed")
 
     if source == "Image":
-        uploaded = st.file_uploader("Handwritten note", type=["png", "jpg", "jpeg"])
-        if uploaded:
-            from app.preprocessing import load_image
-            image = load_image(uploaded)
-            st.image(image, caption="Uploaded note", width=600)
+        uploads = st.file_uploader(
+            "Handwritten pages (images or PDF; several files = one note)",
+            type=["png", "jpg", "jpeg", "pdf"], accept_multiple_files=True,
+        )
+        if uploads:
+            from app.documents import load_pages
+
+            pages = [page for f in uploads for page in load_pages(f)]
+            st.caption(f"{len(pages)} page(s)")
+            cols = st.columns(min(4, len(pages)))
+            for i, page in enumerate(pages[:8]):
+                cols[i % len(cols)].image(page, caption=f"page {i + 1}")
 
             if st.button("Process note", type="primary"):
                 os.makedirs(settings.upload_dir, exist_ok=True)
                 stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
-                path = os.path.join(settings.upload_dir, f"{stamp}-{uploaded.name}")
-                image.save(path)
+                path = os.path.join(settings.upload_dir, f"{stamp}-{Path(uploads[0].name).stem}.png")
+                pages[0].save(path)
+                bar = st.progress(0.0, text="Reading handwriting...")
                 with st.spinner("Reading handwriting and checking facts..."):
-                    result = build_pipeline(with_vision=True).process(image)
-                _set_result(result, path, Path(uploaded.name).stem)
+                    result = build_pipeline(with_vision=True).process_pages(
+                        pages, progress=lambda done, total: bar.progress(
+                            done / total, text=f"Read page {done} of {total}"))
+                bar.empty()
+                _set_result(result, path, Path(uploads[0].name).stem)
     else:
         text = st.text_area("Notes (one line per row)", height=160,
                             placeholder="The Sun is a star.\nEarth revolves around the Sun.")
@@ -266,8 +282,10 @@ def process_tab():
         + (f" · LLM: {result['llm']}" if result["llm"] else " · rules only")
     )
 
+    previous = None
     for i, line in enumerate(lines):
-        render_sentence(i, line, result["physical_lines"])
+        render_sentence(i, line, result["physical_lines"], previous)
+        previous = line.get("section")
 
     st.divider()
     with st.form("save"):
@@ -348,6 +366,7 @@ def show_sources(sentences, refs):
 
 
 def study_tab():
+    from app.export import cards_to_anki_tsv, quiz_to_markdown
     from app.quiz import grade, make_quiz
     from app.study import make_flashcards, summarize
 
@@ -372,6 +391,7 @@ def study_tab():
             st.markdown(out["text"])
             st.caption(f"Mode: {out['mode']}")
             show_sources(sentences, out["cited"])
+            st.download_button("Download summary (.md)", out["text"], "summary.md")
 
     with cards_col:
         n = st.slider("Number of cards", 3, 20, 8)
@@ -385,12 +405,25 @@ def study_tab():
                 with st.expander(f"{i}. {card['front']}"):
                     st.markdown(f"**{card['back']}**")
                     st.caption("From: " + "; ".join(sentences[r - 1]["text"] for r in card["sources"]))
+            c1, c2 = st.columns(2)
+            if c1.button("Add to review deck", type="primary"):
+                added = load_store().add_cards([
+                    {"front": c["front"], "back": c["back"],
+                     "sentence_id": sentences[c["sources"][0] - 1]["id"]}
+                    for c in out["cards"]
+                ])
+                c1.success(f"Added {added} new card(s). See the Review tab.")
+            c2.download_button("Export for Anki (.tsv)", cards_to_anki_tsv(out["cards"]),
+                               "noteorious_cards.tsv")
 
     with quiz_col:
         n = st.slider("Number of questions", 3, 15, 5)
+        adaptive = st.toggle("Adaptive (focus on what I get wrong)", value=True)
         if st.button("New quiz"):
             with st.spinner("Writing questions..."):
-                st.session_state.quiz = make_quiz(sentences, llm, n)
+                stats = load_store().sentence_stats(note_ids) if adaptive else None
+                st.session_state.quiz = make_quiz(sentences, llm, n, stats=stats,
+                                                  seed=int(datetime.now().timestamp()))
                 st.session_state.quiz_graded = None
         quiz = st.session_state.get("quiz")
         if quiz:
@@ -404,15 +437,68 @@ def study_tab():
                                       index=None, key=f"q_{i}")
                     answers.append(q["options"].index(choice) if choice else None)
                 submitted = st.form_submit_button("Submit")
-            if submitted:
-                st.session_state.quiz_graded = grade(quiz["questions"], answers)
+            if submitted and not st.session_state.get("quiz_graded"):
+                graded = grade(quiz["questions"], answers)
+                st.session_state.quiz_graded = graded
+                load_store().log_quiz_attempts([
+                    (quiz["sentences"][q["sources"][0] - 1]["id"], ok)
+                    for q, ok in zip(quiz["questions"], graded["per_question"])
+                ])
             graded = st.session_state.get("quiz_graded")
             if graded:
                 st.metric("Score", f"{graded['correct']} / {graded['total']}")
                 for i, (q, ok) in enumerate(zip(quiz["questions"], graded["per_question"])):
                     if not ok:
                         st.error(f"Q{i + 1}: correct answer is **{q['options'][q['answer_index']]}** — "
-                                 + (q["explanation"] or sentences[q["sources"][0] - 1]["text"]))
+                                 + (q["explanation"] or quiz["sentences"][q["sources"][0] - 1]["text"]))
+                st.download_button("Download quiz (.md)", quiz_to_markdown(quiz["questions"]), "quiz.md")
+
+
+# ---------------------------------------------------------------------------
+# Review tab (spaced repetition)
+# ---------------------------------------------------------------------------
+
+def review_tab():
+    from app.srs import GRADES
+
+    note_ids = pick_notes("review_notes")
+    if note_ids is None:
+        return
+    store = load_store()
+
+    p = store.progress(note_ids)
+    c = st.columns(4)
+    c[0].metric("Cards due today", p["due"])
+    c[1].metric("Cards learned (3+ weeks)", f"{p['mature']} / {p['cards']}")
+    c[2].metric("Quiz accuracy", "–" if p["quiz_accuracy"] is None else f"{p['quiz_accuracy']:.0%}")
+    c[3].metric("Facts practised", f"{p['sentences_practised']} / {p['sentences']}")
+
+    due = store.get_cards(note_ids, due_only=True, limit=1)
+    if not due:
+        st.success("Nothing due. Generate flashcards in Study and add them to the deck, "
+                   "or come back tomorrow.")
+        return
+
+    card = due[0]
+    st.divider()
+    st.markdown(f"### {card['front']}")
+    st.caption(card["note_title"])
+
+    if st.session_state.get("revealed") != card["id"]:
+        if st.button("Show answer", type="primary"):
+            st.session_state.revealed = card["id"]
+            st.rerun()
+        return
+
+    st.markdown(f"**{card['back']}**")
+    st.caption(f"From your notes: {card['sentence']}")
+    cols = st.columns(len(GRADES))
+    for col, (label, grade_value) in zip(cols, GRADES.items()):
+        if col.button(label, key=f"grade_{label}"):
+            out = store.review_card(card["id"], grade_value)
+            st.session_state.revealed = None
+            st.toast(f"Next review in {out['interval']} day(s)")
+            st.rerun()
 
 
 # ---------------------------------------------------------------------------
@@ -481,6 +567,12 @@ def library_tab():
                 if status != s["status"]:
                     store.update_sentence(s["id"], status=status)
                     st.rerun()
+            from app.export import note_to_markdown
+            st.download_button(
+                "Export as Markdown",
+                note_to_markdown(note["title"], store.get_sentences([note["id"]], statuses=None)),
+                f"{note['title']}.md", key=f"md_{note['id']}",
+            )
             if st.button("Delete note", key=f"del_{note['id']}"):
                 store.delete_note(note["id"])
                 st.rerun()
@@ -490,10 +582,11 @@ def library_tab():
 
 def main():
     st.title("📝 NOTEORIOUS")
-    st.caption("Handwritten notes → reviewed knowledge → summaries, flashcards, quizzes and answers.")
+    st.caption("Handwritten notes → reviewed knowledge → summaries, flashcards, "
+               "adaptive quizzes, spaced revision and answers.")
     sidebar()
 
-    tabs = st.tabs(["Process", "Graph", "Study", "Ask", "Library"])
+    tabs = st.tabs(["Process", "Graph", "Study", "Review", "Ask", "Library"])
     with tabs[0]:
         process_tab()
     with tabs[1]:
@@ -501,8 +594,10 @@ def main():
     with tabs[2]:
         study_tab()
     with tabs[3]:
-        ask_tab()
+        review_tab()
     with tabs[4]:
+        ask_tab()
+    with tabs[5]:
         library_tab()
 
 
