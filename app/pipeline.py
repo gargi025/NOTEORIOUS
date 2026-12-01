@@ -40,6 +40,36 @@ log = logging.getLogger(__name__)
 _AUTO = object()
 
 
+def crop_region(box, boxes, size, pad_y_ratio=None, pad_x_ratio=None):
+    """
+    Padded crop for one detected line. Padding scales with the line height
+    and never extends past a neighbouring line's box, because TrOCR reads a
+    single line and hallucinates when fragments of other lines are visible.
+    """
+    pad_y_ratio = settings.crop_pad_y_ratio if pad_y_ratio is None else pad_y_ratio
+    pad_x_ratio = settings.crop_pad_x_ratio if pad_x_ratio is None else pad_x_ratio
+
+    width, height = size
+    x1, y1, x2, y2 = box
+    h = max(1, y2 - y1)
+    pad_y, pad_x = round(h * pad_y_ratio), round(h * pad_x_ratio)
+
+    top, bottom = y1 - pad_y, y2 + pad_y
+    centre = (y1 + y2) / 2
+    for ox1, oy1, ox2, oy2 in boxes:
+        if (ox1, oy1, ox2, oy2) == tuple(box):
+            continue
+        if min(x2, ox2) - max(x1, ox1) <= 0:      # no horizontal overlap
+            continue
+        other_centre = (oy1 + oy2) / 2
+        if other_centre < centre:                 # line above
+            top = max(top, min(y1, oy2))
+        elif other_centre > centre:               # line below
+            bottom = min(bottom, max(y2, oy1))
+
+    return (max(0, x1 - pad_x), max(0, int(top)), min(width, x2 + pad_x), min(height, int(bottom)))
+
+
 class HandwritingPipeline:
 
     def __init__(
@@ -102,17 +132,9 @@ class HandwritingPipeline:
             os.remove(path)
 
     def _recognize(self, image: Image.Image, boxes) -> list[dict]:
-        width, height = image.size
         lines = []
         for index, box in enumerate(boxes):
-            x1, y1, x2, y2 = box
-            crop_box = (
-                max(0, x1 - settings.crop_padding_x),
-                max(0, y1 - settings.crop_padding_y),
-                min(width, x2 + settings.crop_padding_x),
-                min(height, y2 + settings.crop_padding_y),
-            )
-            crop = image.crop(crop_box)
+            crop = image.crop(crop_region(box, boxes, image.size))
             ocr = self.recognizer.recognize(crop)
             lines.append({
                 "index": index,

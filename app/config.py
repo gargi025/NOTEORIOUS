@@ -89,8 +89,14 @@ class Settings:
     preprocess: bool = field(
         default_factory=lambda: _env_bool("NOTEORIOUS_PREPROCESS", False)
     )
-    crop_padding_x: int = 80
-    crop_padding_y: int = 40
+    # Crop padding as a fraction of the detected line's height. Fixed pixel
+    # padding broke on small scans: crops swallowed neighbouring lines.
+    crop_pad_y_ratio: float = field(
+        default_factory=lambda: _env_float("NOTEORIOUS_CROP_PAD_Y", 0.12)
+    )
+    crop_pad_x_ratio: float = field(
+        default_factory=lambda: _env_float("NOTEORIOUS_CROP_PAD_X", 0.5)
+    )
 
     # ---------------- Storage ----------------
     db_path: str = field(

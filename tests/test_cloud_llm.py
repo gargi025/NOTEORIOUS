@@ -137,3 +137,18 @@ def test_rate_limiter_spaces_requests(monkeypatch, no_sleep):
     lim.wait()
     lim.wait()
     assert no_sleep == [pytest.approx(2.0)]
+
+
+def test_retired_preset_model_is_replaced(monkeypatch):
+    monkeypatch.setattr(llm_module.settings, "llm_model", "")
+    monkeypatch.setattr(llm_module.requests, "get", lambda *a, **k: _Resp(200, {"data": [
+        {"id": "whisper-large-v3"}, {"id": "openai/gpt-oss-120b"}, {"id": "llama-3.1-8b-instant"}]}))
+    c = OpenAICompatibleLLM(provider="groq", api_key="k", rpm=0)
+    assert c.is_available() and c.model == "openai/gpt-oss-120b"
+
+
+def test_explicit_missing_model_is_unavailable(monkeypatch):
+    monkeypatch.setattr(llm_module.requests, "get",
+                        lambda *a, **k: _Resp(200, {"data": [{"id": "llama-3.1-8b-instant"}]}))
+    c = OpenAICompatibleLLM(provider="groq", api_key="k", model="does-not-exist", rpm=0)
+    assert not c.is_available()

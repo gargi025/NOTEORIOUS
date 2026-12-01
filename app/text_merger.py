@@ -29,7 +29,11 @@ from typing import Optional, Sequence
 
 def normalize_ocr_text(text: str) -> str:
     text = text.strip()
-    text = re.sub(r"^[#_]+", "", text).strip()        # leading OCR artefacts
+    # TrOCR emits stray quotes/hashes when strokes touch the crop edge.
+    text = re.sub(r"^[#_\"“”'‘’`]+", "", text).strip()
+    text = re.sub(r"\s[\"“”‘’`]+(?=\s|$)", " ", text)  # free-standing quotes
+    text = re.sub(r"[\"“”`]+$", "", text).strip()
+    text = re.sub(r"\.{2,}", ".", text)               # "...." -> "."
     text = re.sub(r"\s+", " ", text)                  # whitespace
     text = re.sub(r"\s+([.,!?;:])", r"\1", text)      # space before punct
     text = re.sub(r"[-–—]+$", "", text).strip()       # trailing dashes
@@ -118,6 +122,15 @@ def merge_logical_lines_with_sources(
         next_line = next((l for l in cleaned[index + 1:] if l), None)
         body, bullet = strip_bullet(line)
         if not body:
+            continue
+
+        # A line with no letters/digits (e.g. a lone "." read from "Sun.")
+        # is not a statement: it can only close the open unit.
+        if not re.search(r"\w", body):
+            if current is not None and re.search(r"[.!?]", body) and not _TERMINAL.search(current.text):
+                current.text += "."
+                current.source_lines.append(index)
+                close()
             continue
 
         if not bullet and (current is None or _TERMINAL.search(current.text) or

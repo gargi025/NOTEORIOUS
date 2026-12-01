@@ -260,3 +260,33 @@ def test_load_pages_png_and_pdf(tmp_path):
     img.save(pdf, save_all=True, append_images=[img])
     pages = load_pages(pdf.read_bytes())
     assert len(pages) == 2 and pages[0].mode == "RGB"
+
+
+def test_crop_region_scales_and_avoids_neighbours():
+    from app.pipeline import crop_region
+
+    boxes = [(100, 100, 900, 150), (100, 160, 900, 210), (100, 220, 900, 270)]
+    x1, top, x2, bottom = crop_region(boxes[1], boxes, (1200, 800), pad_y_ratio=0.12, pad_x_ratio=0.5)
+    # 50 px line: 6 px vertical padding, 25 px horizontal; never into neighbours
+    assert (top, bottom) == (154, 216)
+    assert (x1, x2) == (75, 925)
+    # Old fixed 40 px padding would have reached y=120..250, i.e. both neighbours.
+
+
+def test_crop_region_clamped_by_overlapping_neighbour():
+    from app.pipeline import crop_region
+
+    boxes = [(100, 100, 900, 165), (100, 160, 900, 220)]   # descenders overlap
+    _, top, _, bottom = crop_region(boxes[1], boxes, (1200, 800))
+    assert top == 160          # cannot pad upward into the line above
+    _, top0, _, bottom0 = crop_region(boxes[0], boxes, (1200, 800))
+    assert bottom0 == 165
+
+
+def test_ocr_artefacts_cleaned():
+    from app.text_merger import merge_logical_lines, normalize_ocr_text
+
+    assert normalize_ocr_text('" Jupiter has many moons....') == "Jupiter has many moons."
+    assert merge_logical_lines(['Mars is the fourth planet from the', 'Sun', '.']) == \
+        ["Mars is the fourth planet from the Sun."]
+    assert merge_logical_lines(['Earth is round', '.', '"']) == ["Earth is round."]

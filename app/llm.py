@@ -105,7 +105,13 @@ def pick_default_model(provider: str, models: list[str]) -> Optional[str]:
     chat = [m for m in models if not any(x in m.lower() for x in _NON_CHAT)]
     if not chat:
         return None
-    preferences = {"gemini": ("flash",), "openai": ("mini",)}.get(provider, ())
+    preferences = {
+        "gemini": ("flash",),
+        "openai": ("mini",),
+        "groq": ("llama-3.3-70b", "gpt-oss-120b", "llama-4-maverick", "llama-4-scout",
+                 "70b", "gpt-oss", "llama"),
+        "openrouter": (":free",),
+    }.get(provider, ())
     for fragment in preferences:
         for m in chat:
             if fragment in m.lower() and "lite" not in m.lower():
@@ -209,6 +215,9 @@ class OpenAICompatibleLLM:
             raise ValueError("Set NOTEORIOUS_LLM_BASE_URL for a custom provider.")
         self.api_key = (api_key or settings.llm_api_key
                         or (os.getenv(preset["key_env"], "") if preset["key_env"] else ""))
+        # A model the user chose explicitly must exist; the preset default is
+        # only a preference and is replaced if the provider has retired it.
+        self.model_explicit = bool(model or settings.llm_model)
         self.model = model or settings.llm_model or preset["model"]
         self.timeout = timeout or min(settings.llm_timeout, 60.0)
         self.limiter = _RateLimiter(rpm if rpm is not None else (settings.llm_rpm or preset["rpm"]))
@@ -271,6 +280,10 @@ class OpenAICompatibleLLM:
             models = self.list_models()
         except (requests.RequestException, LLMError, ValueError):
             return False
+        if models and self.model not in models:
+            if self.model_explicit:
+                return False
+            self.model = ""
         if not self.model:
             self.model = pick_default_model(self.provider, models) or ""
             self.name = f"{self.provider}:{self.model}"

@@ -148,8 +148,9 @@ def _():
         where = settings.ollama_url if provider == "ollama" else client.base_url
         raise SkipStage(f"{provider} not reachable at {where} ({exc}); app will use rules")
     if not client.is_available():
-        hint = f"Run: ollama pull {client.model}" if provider == "ollama" else "set NOTEORIOUS_LLM_MODEL"
-        raise SkipStage(f"model '{client.model}' not available ({len(models)} models listed). {hint}")
+        hint = (f"Run: ollama pull {client.model}" if provider == "ollama"
+                else "set NOTEORIOUS_LLM_MODEL to one of: " + ", ".join(models[:12]))
+        raise SkipStage(f"model '{client.model}' not available. {hint}")
     data = client.generate_json('Return JSON {"ok": true}')
     state["llm"] = client
     return f"{client.name} answered {data}"
