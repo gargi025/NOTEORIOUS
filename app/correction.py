@@ -43,7 +43,7 @@ _SYSTEM = (
 _PROMPT = """These lines were read by OCR from one page of handwritten notes, in order:
 {numbered}
 
-Return the same lines with only OCR misreadings fixed. If a line is already plausible, return it unchanged, even if the statement is false.
+Return the same lines with only OCR misreadings fixed. A line may continue the sentence from the previous line, so read neighbouring lines together. If a line is already plausible, return it unchanged, even if the statement is false.
 
 Return JSON: {{"lines": ["line 1", "line 2", ...]}} with exactly {n} lines."""
 
@@ -149,7 +149,7 @@ def guarded_merge(raw: str, proposed: str, confidences: Sequence[Optional[float]
                     else:
                         out.append(w_old)
                         blocked.append({"from": w_old, "to": w_new,
-                                        "reason": "confidently read word"})
+                                        "reason": "confidently read word", "confidence": c})
             else:
                 joined_old, joined_new = " ".join(old), " ".join(new)
                 conf = min((c for c in confidences[i1:i2] if c is not None), default=None)

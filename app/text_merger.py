@@ -42,7 +42,8 @@ def normalize_ocr_text(text: str) -> str:
 
 _TERMINAL = re.compile(r"[.!?]$")
 _SPLIT = re.compile(r"(?<=[.!?])\s+(?=[A-Z0-9])")
-_BULLET = re.compile(r"^(?:[-–•*·▪►→>]+|\(?\d{1,2}[.)]|\(?[a-hA-H][)])\s+")
+# Bullet markers; a dash may touch the word ("-cells", as TrOCR often reads it).
+_BULLET = re.compile(r"^(?:[-–•*·▪►→>]+(?:\s+|(?=[A-Za-z]))|\(?\d{1,2}[.)]\s+|\(?[a-hA-H][)]\s+)")
 _DANGLING = {
     "the", "a", "an", "of", "and", "or", "to", "from", "in", "on", "at",
     "by", "for", "with", "is", "are", "was", "were", "than", "that", "which",
@@ -85,11 +86,19 @@ def is_heading(line: str, next_line: Optional[str]) -> bool:
         return False
     if _STATEMENT_VERBS.search(line) or _DEFINITION.match(line):
         return False
-    if not line[0].isupper() and not line[0].isdigit():
+    if words[0].lower() in _DANGLING or words[-1].lower() in _DANGLING:
+        return False                      # "the third", "planet from": a wrapped line
+    # TrOCR often lowercases a lone word, so one- or two-word headings
+    # ("photosynthesis", "cell") don't need a capital letter.
+    if len(words) > 2 and not line[0].isupper() and not line[0].isdigit():
         return False
     if next_line is None:
         return False
     nxt, nxt_bullet = strip_bullet(next_line)
+    if len(words) <= 2:
+        # A lone verbless word or two after a finished statement is a heading
+        # even if OCR lowercased the next line.
+        return bool(nxt)
     return nxt_bullet or (bool(nxt) and nxt[0].isupper())
 
 
@@ -164,6 +173,8 @@ def merge_logical_lines_with_sources(
                        if rest else None)
 
     close()
+    for unit in units:                        # TrOCR often drops the capital
+        unit.text = unit.text[:1].upper() + unit.text[1:]
     return units
 
 

@@ -321,7 +321,7 @@ def test_guard_allows_low_confidence_and_nonword_fixes():
     text, blocked = _guard("Mitrochondria is the powerhouse of the cell.",
                            "Mitochondria are the powerhouse of the cell.", [0.9] * 7)
     assert text == "Mitochondria is the powerhouse of the cell."      # grammar edit blocked
-    assert blocked == [{"from": "is", "to": "are", "reason": "confidently read word"}]
+    assert blocked == [{"from": "is", "to": "are", "reason": "confidently read word", "confidence": 0.9}]
 
 
 def test_guard_allows_spelling_sized_fix_without_confidence():
@@ -388,3 +388,25 @@ def test_batched_fact_check_falls_back_for_missing_ids():
     from app.domain_consistency import LLMFactChecker, check_batch
     out = check_batch(LLMFactChecker(FakeLLM(handler)), ["a", "b"], [[], []])
     assert [o["verdict"] for o in out] == ["SUPPORTED", "CONTRADICTED"]
+
+
+
+def test_lowercase_short_headings_and_capitalised_statements():
+    from app.text_merger import merge_logical_lines_with_sources
+
+    units = merge_logical_lines_with_sources(
+        ["photosynthesis.", "Plants make food.", "chlorophyll is green.", "cell .", "-cells contain DNA."])
+    assert [(u.section, u.text) for u in units] == [
+        ("photosynthesis", "Plants make food."),
+        ("photosynthesis", "Chlorophyll is green."),
+        ("cell", "Cells contain DNA."),
+    ]
+
+
+def test_apply_suggestions():
+    from app.ui_helpers import apply_suggestions
+
+    assert apply_suggestions("The sun is a stove.", [{"from": "stove.", "to": "star."}]) == "The sun is a star."
+    assert apply_suggestions("gravity: force that pulls effects together.",
+                             [{"from": "effects", "to": "objects"}, {"from": "", "to": "x"}]) == \
+        "gravity: force that pulls objects together."

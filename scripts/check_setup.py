@@ -180,10 +180,12 @@ def _():
               f"   (fact check: {line['domain_verdict']})")
         if line["corrected"]:
             print(f"           OCR read: {line['raw_text']}")
-    blocked = [(b["from"], b["to"]) for l in out["physical_lines"] for b in l.get("blocked_changes", [])]
+    blocked = [b for l in out["physical_lines"] for b in l.get("blocked_changes", [])]
     if blocked:
-        print("  LLM changes blocked (would alter what was written): "
-              + "; ".join(f"'{a}' -> '{b}'" for a, b in blocked))
+        print("  LLM changes blocked (would alter what was written): " + "; ".join(
+            f"'{b['from']}' -> '{b['to']}'"
+            + (f" [TrOCR confidence {b['confidence']:.2f}]" if b.get("confidence") is not None else "")
+            for b in blocked))
     return f"{len(out['physical_lines'])} lines -> {len(out['lines'])} statements"
 
 

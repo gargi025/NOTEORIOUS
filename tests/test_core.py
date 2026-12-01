@@ -80,7 +80,7 @@ def test_statement_is_not_mistaken_for_heading():
 
 
 def test_merge_backwards_compatible():
-    assert merge_logical_lines(["a b", "c."]) == ["a b c."]
+    assert merge_logical_lines(["a b", "c."]) == ["A b c."]   # first letter capitalised
 
 
 def test_sentence_confidence_uses_its_own_lines():

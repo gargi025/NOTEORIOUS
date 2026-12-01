@@ -190,8 +190,15 @@ def render_sentence(i, line, physical, previous_section):
         blocked = [b for j in line["source_lines"]
                    for b in physical[j].get("blocked_changes", []) if b["from"] and b["to"]]
         if blocked:
-            st.caption("🛡️ Kept as written (LLM suggestion rejected): " + "; ".join(
-                f"“{b['from']}” → “{b['to']}”" for b in blocked))
+            from app.ui_helpers import apply_suggestions
+
+            suggestion = apply_suggestions(st.session_state.get(f"edit_{i}", line["text"]), blocked)
+            c1, c2 = st.columns([4, 1])
+            c1.caption("🛡️ Kept as written. Did you mean: " + "; ".join(
+                f"“{b['from']}” → “{b['to']}”" for b in blocked) + "?")
+            if suggestion != st.session_state.get(f"edit_{i}", line["text"]):
+                c2.button("Use this", key=f"suggest_{i}",
+                          on_click=lambda k=f"edit_{i}", v=suggestion: st.session_state.update({k: v}))
 
         verdict = line["domain_verdict"]
         st.markdown(
