@@ -28,8 +28,8 @@ from PIL import Image
 
 from app.config import settings
 from app.correction import OCRCorrector
-from app.domain_consistency import get_domain_checker
-from app.extraction import get_extractor
+from app.domain_consistency import check_batch, get_domain_checker
+from app.extraction import extract_batch, get_extractor
 from app.kg_consistency import check_triples_against_graph
 from app.knowledge import KnowledgeGraphBuilder
 from app.reliability import calculate_reliability
@@ -144,6 +144,7 @@ class HandwritingPipeline:
                 "raw_text": ocr["text"],
                 "text": ocr["text"],
                 "confidence": float(ocr["confidence"]),
+                "words": ocr.get("words") or [],
                 "corrected": False,
                 "correction_rejected": False,
             })
@@ -152,11 +153,15 @@ class HandwritingPipeline:
     def _correct(self, lines: list[dict]) -> None:
         if not (self.llm and self.use_llm_correction and lines):
             return
-        results = OCRCorrector(self.llm).correct([l["raw_text"] for l in lines])
+        results = OCRCorrector(self.llm).correct(
+            [l["raw_text"] for l in lines],
+            word_confidences=[l.get("words") or [] for l in lines],
+        )
         for line, fix in zip(lines, results):
             line["text"] = fix["text"]
             line["corrected"] = fix["corrected"]
             line["correction_rejected"] = fix["rejected"]
+            line["blocked_changes"] = fix["blocked"]
 
     def _semantic_scores(self, sentences: list[str]) -> list[float]:
         if len(sentences) < 2:
@@ -224,17 +229,18 @@ class HandwritingPipeline:
         logical = merge_logical_lines_with_sources(texts)
         sentences = [s.text for s in logical]
 
-        triples = [self.extractor.extract(s) for s in sentences]
+        triples = extract_batch(self.extractor, sentences)
         graph = self.knowledge_builder.build_from_triples(triples)
         semantic = self._semantic_scores(sentences)
+
+        domains = check_batch(self.domain_checker, sentences, triples, " ".join(sentences))
 
         results = []
         for i, sentence in enumerate(logical):
             others_graph = self.knowledge_builder.build_from_triples(triples, exclude=i)
             kg = check_triples_against_graph(triples[i], others_graph)
 
-            context = " ".join(s for j, s in enumerate(sentences) if j != i)
-            domain = self.domain_checker.check(sentence.text, triples[i], context)
+            domain = domains[i]
 
             confidence = sentence_confidence(sentence, texts, confidences)
             reliability = calculate_reliability(

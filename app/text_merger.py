@@ -75,6 +75,9 @@ def strip_bullet(line: str) -> tuple[str, bool]:
 def is_heading(line: str, next_line: Optional[str]) -> bool:
     if line.endswith(":") and len(line.split()) <= 8:
         return True
+    # OCR sometimes adds a full stop to a one- or two-word heading.
+    if line.endswith(".") and len(line.split()) <= 2:
+        line = line.rstrip(".").strip()
     words = line.split()
     if not words or len(words) > 6:
         return False
@@ -137,7 +140,7 @@ def merge_logical_lines_with_sources(
                            not _continues(current.text, body)):
             if is_heading(body, next_line):
                 close()
-                section = body.rstrip(":").strip()
+                section = body.rstrip(":.").strip()
                 continue
 
         if bullet or current is None or not _continues(current.text, body):

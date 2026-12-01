@@ -173,31 +173,77 @@ class LLMExtractor:
             return self.fallback.extract(sentence)
 
         items = data.get("triples", []) if isinstance(data, dict) else data
-        triples: list[Triple] = []
-        seen = set()
-
-        for item in items or []:
-            if not isinstance(item, dict):
-                continue
-            subject = clean_entity(str(item.get("subject", "")))
-            relation = clean_relation(str(item.get("relation", "")))
-            obj = clean_entity(str(item.get("object", "")))
-
-            if not (subject and relation and obj):
-                continue
-
-            # Grounding guard: entities must actually appear in the sentence,
-            # otherwise the model invented them.
-            lowered = sentence.lower()
-            if subject.lower() not in lowered or obj.lower() not in lowered:
-                continue
-
-            triple = Triple(subject, relation, obj, "llm")
-            if triple.key() not in seen:
-                seen.add(triple.key())
-                triples.append(triple)
-
+        triples = _parse_triples(items, sentence)
         return triples or self.fallback.extract(sentence)
+
+
+_LLM_BATCH_PROMPT = """Extract every factual (subject, relation, object) triple from each numbered sentence.
+
+Rules:
+- subject and object are short noun phrases copied from that sentence (drop leading "the", "a", "an").
+- relation is a short lowercase verb phrase, e.g. "is", "has", "orbits", "third planet from", "produces", "is part of".
+- Use only what the sentence states. A sentence with no fact gets an empty list.
+
+Sentences:
+{numbered}
+
+Return JSON: {{"results": [{{"id": 1, "triples": [{{"subject": "...", "relation": "...", "object": "..."}}]}}, ...]}} with one entry per sentence id."""
+
+BATCH_SIZE = 15
+
+
+def _parse_triples(items, sentence: str) -> list[Triple]:
+    triples: list[Triple] = []
+    seen = set()
+    lowered = sentence.lower()
+    for item in items or []:
+        if not isinstance(item, dict):
+            continue
+        subject = clean_entity(str(item.get("subject", "")))
+        relation = clean_relation(str(item.get("relation", "")))
+        obj = clean_entity(str(item.get("object", "")))
+        if not (subject and relation and obj):
+            continue
+        # Grounding guard: entities must appear in the sentence.
+        if subject.lower() not in lowered or obj.lower() not in lowered:
+            continue
+        triple = Triple(subject, relation, obj, "llm")
+        if triple.key() not in seen:
+            seen.add(triple.key())
+            triples.append(triple)
+    return triples
+
+
+def extract_batch(extractor, sentences: list[str]) -> list[list[Triple]]:
+    """
+    One LLM call per BATCH_SIZE sentences instead of one per sentence
+    (free API tiers are rate-limited). Sentences the model skips or answers
+    with nothing usable fall back to the regex rules.
+    """
+    if not isinstance(extractor, LLMExtractor):
+        return [extractor.extract(s) for s in sentences]
+
+    out: list[list[Triple]] = []
+    for start in range(0, len(sentences), BATCH_SIZE):
+        chunk = sentences[start:start + BATCH_SIZE]
+        numbered = "\n".join(f"{i + 1}. {s}" for i, s in enumerate(chunk))
+        by_id: dict[int, list] = {}
+        try:
+            data = extractor.llm.generate_json(
+                _LLM_BATCH_PROMPT.format(numbered=numbered), system=_LLM_SYSTEM,
+            )
+            for entry in (data.get("results", []) if isinstance(data, dict) else data) or []:
+                if isinstance(entry, dict):
+                    try:
+                        by_id[int(entry.get("id"))] = entry.get("triples", [])
+                    except (TypeError, ValueError):
+                        continue
+        except LLMError:
+            pass
+        for i, sentence in enumerate(chunk, start=1):
+            triples = _parse_triples(by_id.get(i), sentence)
+            out.append(triples or extractor.fallback.extract(sentence))
+    return out
 
 
 def get_extractor(llm=None):

@@ -108,10 +108,12 @@ def test_ocr_correction_applies_small_fixes_and_rejects_rewrites():
         "Mars is the fourth planet from the Sun.",         # small fix
         "Completely different invented sentence here.",   # rewrite
     ]})
-    out = OCRCorrector(llm, max_change=0.35).correct([
+    conf = [{"text": w, "confidence": 0.9} for w in "Mars is the fourth planet from the".split()]
+    conf.append({"text": "seen.", "confidence": 0.3})     # TrOCR unsure of "seen"
+    out = OCRCorrector(llm, max_change=0.35, words=frozenset()).correct([
         "Mars is the fourth planet from the seen.",
         "Earth has the Moon.",
-    ])
+    ], word_confidences=[conf, []])
     assert out[0]["corrected"] and out[0]["text"].endswith("Sun.")
     assert out[0]["raw"].endswith("seen.")
     assert out[1]["rejected"] and out[1]["text"] == "Earth has the Moon."
@@ -193,20 +195,22 @@ def test_pipeline_rules_only_end_to_end():
 
 def test_pipeline_with_llm_uses_all_llm_stages():
     def handler(prompt, system):
-        if "OCR mistakes" in prompt:
+        if "read by OCR" in prompt:
             return {"lines": ["Plants make food.", "Earth orbits the Sun."]}
-        if "triple" in prompt:
-            if "Plants" in prompt:
-                return {"triples": [{"subject": "Plants", "relation": "make", "object": "food"}]}
-            return {"triples": [{"subject": "Earth", "relation": "orbits", "object": "Sun"}]}
-        if "textbook knowledge" in prompt:
-            return {"verdict": "SUPPORTED", "explanation": "ok", "correction": ""}
+        if "Sentences:" in prompt:
+            return {"results": [
+                {"id": 1, "triples": [{"subject": "Plants", "relation": "make", "object": "food"}]},
+                {"id": 2, "triples": [{"subject": "Earth", "relation": "orbits", "object": "Sun"}]},
+            ]}
+        if "Statements from one page" in prompt:
+            return {"results": [{"id": i, "verdict": "SUPPORTED", "explanation": "ok"} for i in (1, 2)]}
         return {}
 
     llm = FakeLLM(handler)
-    out = _pipeline(
-        [("Plants rnake food.", 0.6), ("Earth orbits the Sun.", 0.95)], llm=llm
-    ).process(_page())
+    p = _pipeline([("Plants rnake food.", 0.6), ("Earth orbits the Sun.", 0.95)], llm=llm)
+    # "rnake" is not a word and TrOCR was unsure of it -> correction allowed
+    p.recognizer.outputs[0] = ("Plants rnake food.", 0.6)
+    out = p.process(_page())
 
     first = out["lines"][0]
     assert first["text"] == "Plants make food."
@@ -290,3 +294,97 @@ def test_ocr_artefacts_cleaned():
     assert merge_logical_lines(['Mars is the fourth planet from the', 'Sun', '.']) == \
         ["Mars is the fourth planet from the Sun."]
     assert merge_logical_lines(['Earth is round', '.', '"']) == ["Earth is round."]
+
+
+
+# ---------------------------------------------------------------- correction guard
+
+WORDS = frozenset("earth revolves around the moon sun even is third planet from a star "
+                  "shape plants make food water waken photosynthesis cell mitochondria are".split())
+
+
+def _guard(raw, proposed, confs):
+    from app.correction import guarded_merge
+    return guarded_merge(raw, proposed, confs, WORDS)
+
+
+def test_guard_keeps_students_factual_mistake():
+    text, blocked = _guard("Earth revolves around the moon.", "Earth revolves around the Sun.",
+                           [0.9, 0.9, 0.95, 0.9, 0.92])
+    assert text == "Earth revolves around the moon."
+    assert blocked[0]["from"] == "moon." and blocked[0]["to"] == "Sun."
+
+
+def test_guard_allows_low_confidence_and_nonword_fixes():
+    assert _guard("Even is the third planet from the sun.", "Earth is the third planet from the sun.",
+                  [0.35] + [0.9] * 7)[0].startswith("Earth")
+    text, blocked = _guard("Mitrochondria is the powerhouse of the cell.",
+                           "Mitochondria are the powerhouse of the cell.", [0.9] * 7)
+    assert text == "Mitochondria is the powerhouse of the cell."      # grammar edit blocked
+    assert blocked == [{"from": "is", "to": "are", "reason": "confidently read word"}]
+
+
+def test_guard_allows_spelling_sized_fix_without_confidence():
+    assert _guard("Plants make food using sunlight and waken.",
+                  "Plants make food using sunlight and water.", [None] * 7)[0].endswith("water.")
+
+
+def test_guard_blocks_added_words_and_keeps_heading_punctuation():
+    text, blocked = _guard("Earth revolves around the moon.", "Earth revolves around the bright moon.",
+                           [0.9] * 5)
+    assert text == "Earth revolves around the moon." and blocked[0]["reason"] == "added words"
+    assert _guard("Photosynthesis", "Photosynthesis.", [0.9])[0] == "Photosynthesis"
+    assert _guard("cell:", "Cell.", [0.9])[0] == "Cell:"
+
+
+def test_word_confidences_from_bpe_tokens():
+    from app.ocr import word_confidences
+
+    class Tok:
+        all_special_ids = [0, 2]
+        vocab = {5: "ĠEarth", 6: "Ġrev", 7: "olves", 8: "Ġmoon", 9: "."}
+
+        def convert_ids_to_tokens(self, i):
+            return self.vocab[i]
+
+        def convert_tokens_to_string(self, toks):
+            return "".join(toks).replace("Ġ", " ")
+
+    words = word_confidences(Tok(), [5, 6, 7, 8, 9, 2], [0.9, 0.8, 0.4, 0.95, 0.7, 0.99])
+    assert words == [{"text": "Earth", "confidence": 0.9},
+                     {"text": "revolves", "confidence": 0.4},
+                     {"text": "moon.", "confidence": 0.7}]
+
+
+def test_batched_llm_calls_per_page():
+    def handler(prompt, system):
+        if "OCR" in prompt:
+            return {"lines": []}          # misaligned -> ignored
+        if "Sentences:" in prompt:
+            return {"results": [{"id": 1, "triples": [{"subject": "Earth", "relation": "orbits", "object": "Sun"}]},
+                                {"id": 2, "triples": []}]}
+        if "Statements from one page" in prompt:
+            return {"results": [{"id": 1, "verdict": "SUPPORTED", "explanation": "ok"},
+                                {"id": 2, "verdict": "CONTRADICTED", "explanation": "no",
+                                 "correction": "Water boils at 100 C."}]}
+        return {}
+
+    llm = FakeLLM(handler)
+    out = _pipeline([("Earth orbits the Sun.", 0.9), ("Water boils at 50 C.", 0.9)], llm=llm).process(_page())
+    assert len(llm.prompts) == 3          # correction + 1 extraction + 1 fact-check
+    assert out["lines"][0]["triples"][0]["source"] == "llm"
+    assert out["lines"][1]["domain_verdict"] == "CONTRADICTED"
+    assert out["lines"][1]["action"] != "ACCEPT"
+
+
+def test_batched_fact_check_falls_back_for_missing_ids():
+    def handler(prompt, system):
+        if "Statements from one page" in prompt:
+            return {"results": [{"id": 1, "verdict": "SUPPORTED"}]}       # id 2 missing
+        if "Statement from the notes" in prompt:
+            return {"verdict": "CONTRADICTED", "explanation": "single"}
+        return {"results": []}
+
+    from app.domain_consistency import LLMFactChecker, check_batch
+    out = check_batch(LLMFactChecker(FakeLLM(handler)), ["a", "b"], [[], []])
+    assert [o["verdict"] for o in out] == ["SUPPORTED", "CONTRADICTED"]

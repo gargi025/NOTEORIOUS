@@ -167,30 +167,66 @@ class LLMFactChecker:
         except LLMError:
             return self.fallback.check(sentence, triples)
 
-        if not isinstance(data, dict):
-            return self.fallback.check(sentence, triples)
+        result = _verdict_result(data, sentence, self.name)
+        return result or self.fallback.check(sentence, triples)
 
-        verdict = str(data.get("verdict", "")).strip().upper()
-        if verdict not in SCORES:
-            verdict = "UNVERIFIABLE"
 
-        conflicts = []
-        correction = str(data.get("correction", "") or "").strip()
-        if verdict == "CONTRADICTED":
-            conflicts.append({
-                "type": "FACT_CHECK_CONFLICT",
-                "statement": sentence,
-                "correction": correction,
-            })
+_FC_BATCH_PROMPT = """Statements from one page of a student's notes:
+{numbered}
 
-        result = _result(
-            verdict,
-            str(data.get("explanation", "")).strip(),
-            self.name,
-            conflicts,
-        )
-        result["correction"] = correction
-        return result
+For each statement, decide whether it is correct according to standard textbook knowledge. Judge each statement on its own; other statements on the page may themselves be wrong.
+
+Return JSON:
+{{"results": [{{"id": 1, "verdict": "SUPPORTED" | "CONTRADICTED" | "UNVERIFIABLE", "explanation": "one short sentence", "correction": "corrected statement if CONTRADICTED, else empty"}}, ...]}} with one entry per statement id."""
+
+FC_BATCH_SIZE = 15
+
+
+def _verdict_result(data, sentence: str, checker_name: str) -> Optional[dict]:
+    if not isinstance(data, dict):
+        return None
+    verdict = str(data.get("verdict", "")).strip().upper()
+    if verdict not in SCORES:
+        verdict = "UNVERIFIABLE"
+    correction = str(data.get("correction", "") or "").strip()
+    conflicts = []
+    if verdict == "CONTRADICTED":
+        conflicts.append({"type": "FACT_CHECK_CONFLICT", "statement": sentence,
+                          "correction": correction})
+    result = _result(verdict, str(data.get("explanation", "")).strip(), checker_name, conflicts)
+    result["correction"] = correction
+    return result
+
+
+def check_batch(checker, sentences: list[str], triples: list, context: str = "") -> list[dict]:
+    """
+    Fact-check a page in a few LLM calls (FC_BATCH_SIZE statements each)
+    instead of one call per statement. Statements missing from the answer
+    are checked individually.
+    """
+    if not isinstance(checker, LLMFactChecker):
+        return [checker.check(s, t, context) for s, t in zip(sentences, triples)]
+
+    out: list[dict] = []
+    for start in range(0, len(sentences), FC_BATCH_SIZE):
+        chunk = sentences[start:start + FC_BATCH_SIZE]
+        numbered = "\n".join(f"{i + 1}. {s}" for i, s in enumerate(chunk))
+        by_id: dict[int, dict] = {}
+        try:
+            data = checker.llm.generate_json(_FC_BATCH_PROMPT.format(numbered=numbered),
+                                             system=_FC_SYSTEM)
+            for entry in (data.get("results", []) if isinstance(data, dict) else data) or []:
+                if isinstance(entry, dict):
+                    try:
+                        by_id[int(entry.get("id"))] = entry
+                    except (TypeError, ValueError):
+                        continue
+        except LLMError:
+            pass
+        for i, sentence in enumerate(chunk, start=1):
+            result = _verdict_result(by_id.get(i), sentence, checker.name)
+            out.append(result or checker.check(sentence, triples[start + i - 1], context))
+    return out
 
 
 def get_domain_checker(llm=None):

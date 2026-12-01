@@ -176,7 +176,14 @@ def _():
     p = HandwritingPipeline(detector=state["detector"], llm=state.get("llm"))
     out = p.process(image_path)
     for line in out["lines"]:
-        print(f"  [{line['action']:6}] {line['reliability_score']:.2f}  {line['text']}")
+        print(f"  [{line['action']:6}] {line['reliability_score']:.2f}  {line['text']}"
+              f"   (fact check: {line['domain_verdict']})")
+        if line["corrected"]:
+            print(f"           OCR read: {line['raw_text']}")
+    blocked = [(b["from"], b["to"]) for l in out["physical_lines"] for b in l.get("blocked_changes", [])]
+    if blocked:
+        print("  LLM changes blocked (would alter what was written): "
+              + "; ".join(f"'{a}' -> '{b}'" for a, b in blocked))
     return f"{len(out['physical_lines'])} lines -> {len(out['lines'])} statements"
 
 

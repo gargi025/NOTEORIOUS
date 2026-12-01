@@ -187,6 +187,11 @@ def render_sentence(i, line, physical, previous_section):
                       label_visibility="collapsed")
         if line["corrected"]:
             st.caption(f"✏️ LLM-corrected from OCR: “{line['raw_text']}”")
+        blocked = [b for j in line["source_lines"]
+                   for b in physical[j].get("blocked_changes", []) if b["from"] and b["to"]]
+        if blocked:
+            st.caption("🛡️ Kept as written (LLM suggestion rejected): " + "; ".join(
+                f"“{b['from']}” → “{b['to']}”" for b in blocked))
 
         verdict = line["domain_verdict"]
         st.markdown(
