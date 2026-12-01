@@ -30,8 +30,13 @@ class HandwritingRecognizer:
         self.device = pick_device()
 
         self.processor = TrOCRProcessor.from_pretrained(self.model_name)
-        self.model = VisionEncoderDecoderModel.from_pretrained(self.model_name)
-        self.model.to(self.device)
+        # Loaded straight onto the device in float32 (from main: avoids
+        # half-precision / device-move issues on MPS).
+        self.model = VisionEncoderDecoderModel.from_pretrained(
+            self.model_name,
+            device_map=self.device,
+            dtype=torch.float32,
+        )
         self.model.eval()
 
     def recognize(self, image: Image.Image) -> dict:

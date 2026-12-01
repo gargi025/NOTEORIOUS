@@ -26,6 +26,8 @@ def stage(name):
             RESULTS.append((name, "OK", f"{detail or ''} ({time.time() - start:.1f}s)"))
         except SkipStage as exc:
             RESULTS.append((name, "SKIP", str(exc)))
+        except WarnStage as exc:
+            RESULTS.append((name, "WARN", f"{exc} ({time.time() - start:.1f}s)"))
         except Exception as exc:  # noqa: BLE001
             RESULTS.append((name, "FAIL", f"{type(exc).__name__}: {exc}"))
             traceback.print_exc()
@@ -37,20 +39,40 @@ class SkipStage(Exception):
     pass
 
 
+class WarnStage(Exception):
+    pass
+
+
 image_path = sys.argv[1] if len(sys.argv) > 1 else None
 state = {}
 
 
-def sample_line_image():
-    from PIL import Image, ImageDraw, ImageFont
+SAMPLE_TEXT = "Earth revolves around the Sun"
 
-    img = Image.new("RGB", (900, 120), "white")
-    draw = ImageDraw.Draw(img)
+
+def _font(size):
+    from PIL import ImageFont
+
+    # Linux, macOS and Windows font names; PIL searches the system font dirs.
+    for name in ("DejaVuSans.ttf", "Arial.ttf", "Helvetica.ttc",
+                 "/System/Library/Fonts/Supplemental/Arial.ttf",
+                 "/System/Library/Fonts/Helvetica.ttc", "arial.ttf"):
+        try:
+            return ImageFont.truetype(name, size)
+        except OSError:
+            continue
     try:
-        font = ImageFont.truetype("DejaVuSans.ttf", 56)
-    except OSError:
-        font = ImageFont.load_default()
-    draw.text((20, 25), "Earth revolves around the Sun", fill="black", font=font)
+        return ImageFont.load_default(size=size)   # Pillow >= 10.1
+    except TypeError:
+        raise SkipStage("no scalable font found to draw the test line")
+
+
+def sample_line_image():
+    from PIL import Image, ImageDraw
+
+    font = _font(56)
+    img = Image.new("RGB", (1000, 110), "white")
+    ImageDraw.Draw(img).text((20, 20), SAMPLE_TEXT, fill="black", font=font)
     return img
 
 
@@ -72,9 +94,16 @@ def _():
 @stage("TrOCR recognition")
 def _():
     from app.ocr import get_recognizer
+    from difflib import SequenceMatcher
+
     out = get_recognizer().recognize(sample_line_image())
     state["trocr"] = True
-    return f"read '{out['text']}' (confidence {out['confidence']:.2f}) from a typed test line"
+    sim = SequenceMatcher(None, out["text"].lower().strip(". "), SAMPLE_TEXT.lower()).ratio()
+    detail = f"read '{out['text']}' (confidence {out['confidence']:.2f}, {sim:.0%} match)"
+    if sim < 0.7:
+        raise WarnStage(detail + " - the model loads but misread a clear typed line; "
+                        "try it on a real handwritten crop before the demo")
+    return detail
 
 
 @stage("PaddleOCR detection")
@@ -146,6 +175,12 @@ print("=" * 70)
 for name, status, detail in RESULTS:
     print(f"{status:5} {name:30} {detail}")
 failed = [r for r in RESULTS if r[1] == "FAIL"]
+warned = [r for r in RESULTS if r[1] == "WARN"]
 print("=" * 70)
-print("All required components work." if not failed else f"{len(failed)} stage(s) failed, see tracebacks above.")
+if failed:
+    print(f"{len(failed)} stage(s) failed, see tracebacks above.")
+elif warned:
+    print("Everything loads, but check the WARN lines.")
+else:
+    print("All required components work.")
 sys.exit(1 if failed else 0)
