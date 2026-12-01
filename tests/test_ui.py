@@ -39,6 +39,7 @@ def app(tmp_path, monkeypatch):
     monkeypatch.setattr(config.settings, "db_path", str(tmp_path / "t.db"))
     monkeypatch.setattr(config.settings, "upload_dir", str(tmp_path / "up"))
     monkeypatch.setattr(config.settings, "ollama_url", "http://127.0.0.1:9")
+    monkeypatch.setattr(config.settings, "preload_models", False)   # no OCR models in CI
     monkeypatch.setattr(semantic_consistency, "_embedder", None)
     llm._cached.clear()
 
@@ -106,3 +107,42 @@ def test_full_flow_typed_text(app):
     reply = at.chat_message[-1].markdown[0].value
     assert "Earth revolves around the Sun" in reply
     assert "around the Moon" not in reply      # rejected line never retrieved
+
+
+def test_models_preload_in_safe_order(tmp_path, monkeypatch):
+    """TrOCR must load before PaddleOCR (the reverse hung on macOS)."""
+    fake = types.ModuleType("sentence_transformers")
+
+    class SentenceTransformer:
+        def __init__(self, name):
+            order.append("minilm")
+            self._e = FakeEmbedder()
+
+        def encode(self, texts, normalize_embeddings=True):
+            return self._e.embed(texts)
+
+    order = []
+    fake.SentenceTransformer = SentenceTransformer
+    monkeypatch.setitem(sys.modules, "sentence_transformers", fake)
+
+    from app import config, line_detector, llm, ocr, semantic_consistency
+
+    monkeypatch.setattr(ocr, "get_recognizer", lambda: order.append("trocr") or object())
+
+    class FakeDetector:
+        def __init__(self):
+            order.append("paddle")
+
+    monkeypatch.setattr(line_detector, "TextLineDetector", FakeDetector)
+    monkeypatch.setattr(config.settings, "db_path", str(tmp_path / "t.db"))
+    monkeypatch.setattr(config.settings, "ollama_url", "http://127.0.0.1:9")
+    monkeypatch.setattr(config.settings, "preload_models", True)
+    monkeypatch.setattr(semantic_consistency, "_embedder", None)
+    llm._cached.clear()
+
+    at = AppTest.from_file(APP, default_timeout=60)
+    at.run()
+    assert not at.exception, at.exception
+    # MiniLM may already be cached by an earlier test in this process.
+    assert order[:2] == ["trocr", "paddle"]
+    assert "minilm" not in order or order.index("minilm") > 1

@@ -86,6 +86,18 @@ class Settings:
     )
 
     # ---------------- Pipeline ----------------
+    # Load TrOCR -> PaddleOCR -> MiniLM when the app starts, in that order.
+    # Loading TrOCR after PaddlePaddle hung on macOS (PyTorch/Paddle native
+    # libraries); this order is the one check_setup.py runs successfully.
+    preload_models: bool = field(
+        default_factory=lambda: _env_bool("NOTEORIOUS_PRELOAD", True)
+    )
+    # If one note takes longer than this, dump every thread's stack to the
+    # terminal so a hang can be diagnosed (0 = off).
+    hang_report_seconds: float = field(
+        default_factory=lambda: _env_float("NOTEORIOUS_HANG_REPORT", 180.0)
+    )
+
     preprocess: bool = field(
         default_factory=lambda: _env_bool("NOTEORIOUS_PREPROCESS", False)
     )

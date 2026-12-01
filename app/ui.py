@@ -63,6 +63,15 @@ def load_store():
     return NoteStore(settings.db_path, load_embedder())
 
 
+@st.cache_resource(show_spinner=False)
+def preload_models():
+    """Load all models once, in an order known to work on macOS."""
+    load_recognizer()      # TrOCR (PyTorch) first ...
+    load_detector()        # ... then PaddleOCR ...
+    load_embedder()        # ... then MiniLM
+    return True
+
+
 def current_llm():
     if not st.session_state.get("use_llm", True):
         return None
@@ -295,10 +304,19 @@ def process_tab():
                 path = os.path.join(settings.upload_dir, f"{stamp}-{Path(uploads[0].name).stem}.png")
                 pages[0].save(path)
                 bar = st.progress(0.0, text="Reading handwriting...")
-                with st.spinner("Reading handwriting and checking facts..."):
-                    result = build_pipeline(with_vision=True).process_pages(
-                        pages, progress=lambda done, total: bar.progress(
-                            done / total, text=f"Read page {done} of {total}"))
+                import faulthandler
+                import sys as _sys
+
+                if settings.hang_report_seconds:
+                    faulthandler.dump_traceback_later(settings.hang_report_seconds,
+                                                      exit=False, file=_sys.stderr)
+                try:
+                    with st.spinner("Reading handwriting and checking facts..."):
+                        result = build_pipeline(with_vision=True).process_pages(
+                            pages, progress=lambda done, total: bar.progress(
+                                done / total, text=f"Read page {done} of {total}"))
+                finally:
+                    faulthandler.cancel_dump_traceback_later()
                 bar.empty()
                 _set_result(result, path, Path(uploads[0].name).stem)
     else:
@@ -627,6 +645,9 @@ def main():
     st.title("📝 NOTEORIOUS")
     st.caption("Handwritten notes → reviewed knowledge → summaries, flashcards, "
                "adaptive quizzes, spaced revision and answers.")
+    if settings.preload_models:
+        with st.spinner("Loading models (first start only, about a minute)..."):
+            preload_models()
     sidebar()
 
     tabs = st.tabs(["Process", "Graph", "Study", "Review", "Ask", "Library"])
